@@ -50,6 +50,11 @@ async def lifespan(app):
 
     # ---- 关闭 ----
     try:
+        from app.skills.code.bundle.dispatcher import shutdown_code_bundle_dispatcher
+        shutdown_code_bundle_dispatcher()
+    except Exception as e:
+        logger.warning(f"[Shutdown] bundle dispatcher 关闭失败: {e}")
+    try:
         shutdown_conversation_background()
     except Exception as e:
         logger.warning(f"[Shutdown] 关闭后台执行器失败: {e}")

@@ -1,16 +1,19 @@
 # app/skills/code/service.py
-"""Code 业务：把"项目地图 + 模块地图 + 任务态 + 近窗对话 + 相关代码切片 + 本轮需求"
-按 token 预算装配后交给模型。
+"""Code 业务：把"项目地图 + 任务态 + 近窗对话 + 本轮需求"按 token 预算装配后交给模型。
 
-本版改动（接入 code workspace）
---------------------------------
-- 新增可选参数 user_id / session_id / scope / module_id：传了就自动从
-  app.skills.code.workspace 拉取项目地图、模块地图、固定约束、历史摘要、
-  近窗对话、相关代码切片；
-- 原有 project_map / task_state_text / history 参数仍可用，且优先级更高
-  （外部显式传入覆盖 workspace 自动取值），向后兼容 skill.py 旧调用；
-- 每段独立 token 预算，全部走 app.utils.context_budget.fit；
-- 装配顺序：system → 项目地图 → 模块地图 → 任务态 → 近窗历史 → 相关切片 → 本轮需求。
+本版改动（删除 workspace 死代码 / 单路收敛）
+--------------------------------------------
+原实现 import app.skills.code.workspace.* 的 build_code_context / ContextPack，但
+workspace 模块已删除 → import 必失败 → _resolve_context 永远返回 None，整套
+ctx_pack 反向拉取逻辑是【死代码】。本版彻底删除：
+  - 顶部 try-import build_code_context / ContextPack 段
+  - _resolve_context 方法
+  - generate / generate_stream 里对 _resolve_context 的调用与 ctx_pack 透传
+  - _build_messages 里所有 ctx_pack 分支（module_map / relevant_chunks /
+    recent_turns / pins / summary 的 ctx 兜底）
+唯一上下文真源：调用方（CodeSkill）透传下来的 project_map（= code_bundle 地图文本）。
+注：局部 bug 定位（relevant_chunks 切片）后续可在 bundle resolver 侧扩展，
+本层不再内置反向检索。
 """
 from __future__ import annotations
 
@@ -26,14 +29,6 @@ from app.skills.code.prompts import (
     SYSTEM_PROMPT_THINK_GENERATE,
     SYSTEM_PROMPT_THINK_FIX,
 )
-
-try:
-    from app.skills.code.workspace.context.builder import build_code_context
-    from app.skills.code.workspace.contracts import ContextPack
-except Exception as _e:  # workspace 未安装/未初始化时降级，不影响旧调用
-    build_code_context = None  # type: ignore
-    ContextPack = object  # type: ignore
-    logger.warning(f"[CodeService] workspace 上下文不可用，降级为旧行为: {_e}")
 
 
 _FIX_KEYWORDS = (
@@ -52,18 +47,10 @@ class CodeService:
     def _map_budget(self) -> int:
         return int(config.get("code.project_map_max_tokens", 12000) or 12000)
 
-    def _module_map_budget(self) -> int:
-        return int(config.get("code.module_map_max_tokens", 6000) or 6000)
-
     def _task_budget(self) -> int:
         return int(config.get("code.task_state_max_tokens", 600) or 600)
 
-    def _slices_budget(self) -> int:
-        return int(config.get("code.code_slices_max_tokens", 6000) or 6000)
-
     # ---------------- 对外入口 ----------------
-
-
     def generate_stream(
         self, requirement: str, language: str = "", current_code: str = "",
         use_think: bool = False, history: Optional[List[dict]] = None,
@@ -73,15 +60,13 @@ class CodeService:
     ) -> Iterator[str]:
         model_key = "code_think" if use_think else "code_fast"
         task_type = self._detect_task_type(requirement, current_code)
-        ctx_pack = self._resolve_context(user_id, session_id, requirement, scope, module_id)
         messages = self._build_messages(
             requirement, language, current_code, use_think, history, task_type,
-            project_map, task_state_text, ctx_pack=ctx_pack,
+            project_map, task_state_text,
         )
         logger.info(
             f"[CodeService.stream] model={model_key} task={task_type} "
-            f"history_msgs={len(history or [])} map_chars={len(project_map)} "
-            f"ctx={'yes' if ctx_pack else 'no'}"
+            f"history_msgs={len(history or [])} map_chars={len(project_map)}"
         )
         try:
             yield from ollama_client.stream(service="chat", model_key=model_key, messages=messages)
@@ -89,24 +74,32 @@ class CodeService:
             logger.error(f"[CodeService] stream 失败 model={model_key}: {e}")
             yield f"代码生成失败：{e}"
 
-    # ---------------- 工作区上下文 ----------------
-    def _resolve_context(
-        self, user_id: int, session_id: str, requirement: str,
-        scope: str, module_id: str,
-    ) -> Optional["ContextPack"]:
-        """有 user/session 才去拉工作区上下文；失败降级为空，不影响主流程。"""
-        if not build_code_context or not user_id or not session_id:
-            return None
+    def generate(
+        self, requirement: str, language: str = "", current_code: str = "",
+        use_think: bool = False, history: Optional[List[dict]] = None,
+        project_map: str = "", task_state_text: str = "",
+        user_id: int = 0, session_id: str = "", scope: str = "all",
+        module_id: str = "",
+    ) -> str:
+        model_key = "code_think" if use_think else "code_fast"
+        task_type = self._detect_task_type(requirement, current_code)
+        messages = self._build_messages(
+            requirement, language, current_code, use_think, history, task_type,
+            project_map, task_state_text,
+        )
+        total_chars = sum(len(m["content"]) for m in messages)
+        logger.info(
+            f"[CodeService.generate] model={model_key} task={task_type} "
+            f"history_msgs={len(history or [])} map_chars={len(project_map)} "
+            f"messages_total_chars={total_chars}"
+        )
         try:
-            return build_code_context(
-                uid=int(user_id), sid=str(session_id),
-                user_text=requirement or "",
-                scope=scope or "all", module_id=module_id or "",
-            )
+            return ollama_client.chat(service="chat", model_key=model_key, messages=messages)
         except Exception as e:
-            logger.warning(f"[CodeService] 构建工作区上下文失败（降级为旧行为）: {e}")
-            return None
+            logger.error(f"[CodeService] generate 失败 model={model_key}: {e}")
+            return f"代码生成失败：{e}"
 
+    # ---------------- 任务类型识别 ----------------
     @staticmethod
     def _detect_task_type(requirement: str, current_code: str) -> str:
         text_lower = (requirement or "").lower()
@@ -122,7 +115,7 @@ class CodeService:
         self, requirement: str, language: str = "", current_code: str = "",
         use_think: bool = False, history: Optional[List[dict]] = None,
         task_type: str = "generate", project_map: str = "",
-        task_state_text: str = "", ctx_pack: Optional["ContextPack"] = None,
+        task_state_text: str = "",
     ) -> list:
         if use_think:
             system_prompt = (SYSTEM_PROMPT_THINK_FIX if task_type == "fix"
@@ -132,80 +125,37 @@ class CodeService:
 
         messages: List[dict] = [{"role": "system", "content": system_prompt}]
 
-        # 1) 项目地图：外部显式传入优先；否则用 workspace 项目地图
-        effective_project_map = project_map or (getattr(ctx_pack, "code_map", "") if ctx_pack else "")
-        if effective_project_map:
-            pm = fit(effective_project_map, self._map_budget(), keep="head_tail")
+        # 1) 项目地图（来自 code_bundle 渲染的地图文本，唯一真源）
+        if project_map:
+            pm = fit(project_map, self._map_budget(), keep="head_tail")
             messages.append({
                 "role": "system",
                 "content": "【项目全库地图（结构骨架，非全文）——定位代码时优先参考，"
                            "需要某文件完整实现时在回答里说明需我补充该文件】\n" + pm,
             })
 
-        # 2) 模块地图：用户指定了 module_id 才会有
-        module_map = getattr(ctx_pack, "module_map", "") if ctx_pack else ""
-        if module_map:
-            mm = fit(module_map, self._module_map_budget(), keep="head_tail")
+        # 2) 任务态
+        if task_state_text:
             messages.append({
                 "role": "system",
-                "content": "【当前模块地图（本次改动范围）】\n" + mm,
+                "content": fit(task_state_text, self._task_budget(), keep="head"),
             })
 
-        # 3) 任务态：外部显式传入优先；否则 pins + 滚动摘要
-        effective_task_state = task_state_text
-        if not effective_task_state and ctx_pack:
-            pins = getattr(ctx_pack, "pins", []) or []
-            summary = getattr(ctx_pack, "summary", "") or ""
-            buf = []
-            if pins:
-                buf.append("【固定约束】\n" + "\n".join(f"- {p}" for p in pins))
-            if summary:
-                buf.append("【历史摘要】\n" + summary)
-            effective_task_state = "\n\n".join(buf)
-        if effective_task_state:
-            messages.append({
-                "role": "system",
-                "content": fit(effective_task_state, self._task_budget(), keep="head"),
-            })
-
-        # 4) 近窗历史：外部 history 优先；否则用 workspace 的 recent_turns
-        hist_source = history or (getattr(ctx_pack, "recent_turns", []) if ctx_pack else [])
-        hist_msgs = self._build_history_messages(hist_source or [])
+        # 3) 近窗历史
+        hist_msgs = self._build_history_messages(history or [])
         hist_msgs = fit_messages(hist_msgs, self._history_budget(), protect_roles=())
         messages.extend(hist_msgs)
 
-        # 5) 相关代码切片：workspace 按关键词挑出的少量切片
-        chunks = getattr(ctx_pack, "relevant_chunks", []) if ctx_pack else []
-        if chunks:
-            rendered = self._render_chunks(chunks)
-            if rendered:
-                messages.append({
-                    "role": "system",
-                    "content": "【相关代码切片（按本轮需求关键词召回，引用时写清文件与行号）】\n"
-                               + fit(rendered, self._slices_budget(), keep="head_tail"),
-                })
-
-        # 6) 本轮需求（含工作区快照）
+        # 4) 本轮需求（含当前工作区代码快照）
         parts = []
         if language:
             parts.append(f"请用 {language} 实现：")
         parts.append(requirement)
         if current_code:
-            parts.append(f"\n\n【当前工作区的代码版本如下，请在此基础上修改】：\n```\n{current_code}\n```")
+            parts.append("\n\n【当前工作区的代码版本如下，请在此基础上修改】：\n```\n"
+                         + current_code + "\n```")
         messages.append({"role": "user", "content": "\n".join(parts)})
         return messages
-
-    @staticmethod
-    def _render_chunks(chunks: List[dict]) -> str:
-        lines = []
-        for c in chunks:
-            file = c.get("file", "")
-            lines_no = c.get("lines", "")
-            content = c.get("content", "")
-            if not file or not content:
-                continue
-            lines.append(f"--- {file} ({lines_no}) ---\n{content}")
-        return "\n\n".join(lines)
 
     def _build_history_messages(self, history: List[dict]) -> list:
         if not history:

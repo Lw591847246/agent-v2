@@ -115,7 +115,10 @@ CODE_CONTEXT_HINT = """
 你可以使用以下代码工作区上下文。优先基于【项目地图】【模块地图】【相关代码切片】回答；
 引用文件时写清文件名与行号；地图中 UNKNOWN 的内容不要臆测。
 """
-
+CODE_BUNDLE_HINT = """
+代码上下文可能来自附件解析（项目地图/模块结构/相关切片）。引用文件时写清文件名与行号；
+地图里标 UNKNOWN 的内容不要臆测，需要完整实现时说明需用户补充该文件。
+"""
 
 # 兼容旧代码的别名
 SYSTEM_PROMPT_THINK = SYSTEM_PROMPT_THINK_GENERATE

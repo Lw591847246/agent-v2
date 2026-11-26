@@ -1,5 +1,12 @@
 # app/context/context_provider.py
-"""上下文构建：window/summary/recent_intents + 附件解析 + 引用注入。"""
+"""上下文构建：window/summary/recent_intents + 附件解析 + 引用注入。
+
+本版改动
+--------
+resolve_many 透传本轮用户文本作为 query，供 code_bundle resolver 做相关性裁剪。
+（不需要 current_has_code_bundle：上下文是否带代码地图，由 skill 直接读
+ Attachment.code_status 判定，service 不再反向探测。）
+"""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -29,8 +36,8 @@ class ContextProvider:
         except Exception as e:
             logger.warning(f"[ContextProvider] get_context failed: {e}")
 
-        # 2. 解析附件
-        attachments = attachment_resolver.resolve_many(raw_attachments or [])
+        # 2. 解析附件（把本轮 text 作为 query 透传，供 code_bundle 相关性裁剪）
+        attachments = attachment_resolver.resolve_many(raw_attachments or [], query=text)
 
         # 3. 引用解析（没附件时才尝试注入）
         if not attachments and text:
