@@ -3,6 +3,16 @@
 
 # Agent V2 · 架构文档 (Architecture)
 
+**一个能在 8GB 显卡上本地跑起来的多模态 AI Agent 平台**
+
+> 一个聊天入口，自动调度 **23 项 AI 能力** · 全程本地 · 数据不出机器 · 一张 8G 卡就能跑
+
+[![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-green.svg)](https://fastapi.tiangolo.com/)
+[![VRAM](https://img.shields.io/badge/VRAM-8GB-orange.svg)](#硬件与显存)
+[![Skills](https://img.shields.io/badge/Skills-23-purple.svg)](#已注册能力)
+[![License](https://img.shields.io/badge/License-Apache_2.0-yellow.svg)](./LICENSE)
+[![Stars](https://img.shields.io/github/stars/<your-name>/agent-v2?style=social)](https://github.com/<your-name>/agent-v2)
 
 [English](./README.en.md) · [简体中文](./README.md) · Architecture · [8GB Tuning](./8gb-tuning.md)
 </div>
