@@ -11,7 +11,7 @@ One entry point orchestrating 23 AI capabilities · Fully local · Data never le
 [![License](https://img.shields.io/badge/License-Apache_2.0-yellow.svg)](./LICENSE)
 [![Stars](https://img.shields.io/github/stars/<your-name>/agent-v2?style=social)](https://github.com/<your-name>/agent-v2)
 
-English · [简体中文](./README.md) · [Architecture](./docs/architecture.md) · [8GB Tuning](./docs/8gb-tuning.md)
+English · [简体中文](./README.md) · [Architecture](./architecture.md) · [8GB Tuning](./8gb-tuning.md)
 
 </div>
 

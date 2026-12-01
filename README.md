@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-yellow.svg)](./LICENSE)
 [![Stars](https://img.shields.io/github/stars/<your-name>/agent-v2?style=social)](https://github.com/<your-name>/agent-v2)
 
-[English](./README.en.md) · 简体中文 · [架构文档](./docs/architecture.md) · [8GB 调优](./docs/8gb-tuning.md)
+[English](./README.en.md) · 简体中文 · [架构文档](./architecture.md) · [8GB 调优](./docs/8gb-tuning.md)
 
 </div>
 
