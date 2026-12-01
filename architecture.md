@@ -1,7 +1,13 @@
+<div align="center">
+
+
 # Agent V2 · 架构文档 (Architecture)
 
 
-English · [简体中文](./README.md) · [Architecture](./architecture.md) · [8GB Tuning](./8gb-tuning.md)
+[English](./README.en.md) · [简体中文](./README.md) · Architecture · [8GB Tuning](./8gb-tuning.md)
+</div>
+
+
 > 本文档面向两类读者：**想了解系统如何组织的技术决策者**，与**准备贡献/复用代码的工程师**。
 > 阅读顺序建议：先看「设计约束」和「总体分层」建立全局图，再按需深入子系统。
 > 配套阅读：[README.md](../README.md)（是什么、怎么跑） · 本文（为什么这样设计）。
