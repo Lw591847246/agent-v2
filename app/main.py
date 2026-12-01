@@ -1,4 +1,9 @@
 # app/main.py
+
+
+"""应用入口：FastAPI 实例 + lifespan 编排，负责启动期资源初始化与关闭清理。"""
+
+
 import os
 from pathlib import Path
 

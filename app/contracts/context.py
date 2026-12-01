@@ -1,4 +1,4 @@
-"""请求上下文：跨层传递的标准化请求对象。"""
+"""请求上下文：跨层传递的标准化请求对象。请求上下文契约：RequestContext 定义跨层传递的标准化请求对象。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

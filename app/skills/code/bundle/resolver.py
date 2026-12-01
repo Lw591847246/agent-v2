@@ -1,21 +1,17 @@
 # app/skills/code/bundle/resolver.py
-"""代码包解析器：bundle_id -> 代码地图文本。
+"""代码包解析器：bundle_id + query -> 精准召回的上下文文本。
 
-本版重写（对齐真实 store / 新增 failed / not_ready 态）
-------------------------------------------------------
-旧实现调的是 code_bundle_store.load_manifest / build_map_text —— 这两个方法在
-真实 store 里【根本不存在】，store 只有 get_meta / get_map 等，返回的是 pydantic
-对象（BundleMeta / MergedCodeMap），不是 dict。旧实现必然抛异常进 except->error。
-
-本版按真实接口重写，并把 BundleMeta.status 的 5 态完整分流：
-    get_meta -> None              => missing    （附件失效，提示重传）
-    uploading / queued / scanning => not_ready  （索引建立中，前端应禁用提交）
-    failed                        => failed     （扫描失败，前端应停止轮询并报错）
-    ready                         => ok + 地图文本
-attachment_resolver 依赖 status == "ok" 且 text 非空才把地图注入上下文。
+本版改动（P1-1 + P1-3 + P3-2）
+----------------------------
+- P1-1：_PENDING_STATUS 补全 indexing / mapping / reducing / merging。
+- P1-3：resolve 增加 top_k 参数（None 时用 config.recall_top_files），
+        供 assembler 按 profile 的 recall_top_k 覆盖。
+- P3-2：外层 except 统一返回 status="failed"（不再用 "error"），
+        与 meta.status="failed" 语义一致。
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -25,7 +21,6 @@ from app.core.logger import logger
 @dataclass
 class CodeBundleResolveResult:
     type: str = "code_bundle"
-    # status 全集：ok | missing | empty | not_ready | failed | error
     status: str = "ok"
     text: str = ""
     bundle_id: str = ""
@@ -35,11 +30,8 @@ class CodeBundleResolveResult:
 
     def as_dict(self) -> Dict[str, Any]:
         d: Dict[str, Any] = {
-            "type": self.type,
-            "status": self.status,
-            "text": self.text,
-            "bundle_id": self.bundle_id,
-            "files": self.files,
+            "type": self.type, "status": self.status, "text": self.text,
+            "bundle_id": self.bundle_id, "files": self.files,
             "modules": list(self.modules),
         }
         if self.error:
@@ -47,16 +39,173 @@ class CodeBundleResolveResult:
         return d
 
 
-# 未就绪态：BundleMeta.status 处于这些值时，索引还没好，但【不是失败】
-_PENDING_STATUS = {"uploading", "queued", "scanning"}
-
+# P1-1：补全所有中间态
+_PENDING_STATUS = {
+    "uploading", "queued", "scanning",
+    "indexing", "mapping", "reducing", "merging",
+}
 _NOT_READY_TEXT = "代码索引建立中，请稍候后重试。"
 _FAILED_TEXT = "代码索引建立失败，请重新上传代码工程。"
 _MISSING_TEXT = "代码包不存在或已失效，请重新上传。"
 
+# 召回打分权重
+_W_PATH = 10
+_W_SYMBOL = 3
+_W_KEYWORD_CAP = 6
+_W_NEIGHBOR = 2
+
+
+def _chunk_to_dict(c) -> dict:
+    """把切片统一成 dict：兼容 DocumentChunk 与历史 dict 形态。"""
+    if isinstance(c, dict):
+        return c
+    d = None
+    for dump in ("model_dump", "dict"):
+        fn = getattr(c, dump, None)
+        if callable(fn):
+            try:
+                d = fn()
+                break
+            except Exception:
+                continue
+    if d is None:
+        d = {}
+        for k in ("file", "path", "relpath", "content", "text",
+                  "chunk_id", "id", "start_line", "end_line"):
+            if hasattr(c, k):
+                d[k] = getattr(c, k)
+    d.setdefault("file", d.get("relpath") or d.get("path") or "")
+    d.setdefault("content", d.get("text") or "")
+    return d
+
+
+_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "have", "been",
+    "you", "are", "def", "return", "self", "none", "true", "false", "class",
+}
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+_FILE_RE = re.compile(r"([\w./\\-]+\.(?:py|vue|ts|tsx|js|jsx|mjs|cjs|java|go))")
+
+
+def extract_tokens(query: str):
+    q = query or ""
+    files = [f.replace("\\", "/").lstrip("/") for f in _FILE_RE.findall(q)]
+    idents = set()
+    for m in _IDENT_RE.findall(q):
+        low = m.lower()
+        if low in _STOPWORDS or low.isupper():
+            continue
+        idents.add(low)
+    uniq_files = list(dict.fromkeys(files))
+    return sorted(idents), uniq_files
+
+
+def rank_files(query: str, symbols: List[Dict], chunks: List[Dict],
+               top_k: int = 6) -> List[Dict]:
+    idents, q_files = extract_tokens(query)
+    q_files_set = set(q_files)
+    scores: Dict[str, float] = {}
+    by_file = {s.get("file"): s for s in symbols if s.get("file")}
+
+    for f in by_file:
+        base = f.split("/")[-1]
+        for qf in q_files_set:
+            if qf == f or f.endswith(qf) or qf.endswith(base):
+                scores[f] = scores.get(f, 0) + _W_PATH
+
+    sym_rev: Dict[str, set] = {}
+    for f, s in by_file.items():
+        names = [x.get("name", "") for x in s.get("functions", [])]
+        for c in s.get("classes", []):
+            names.append(c.get("name", ""))
+            names.extend(c.get("methods", []))
+        for n in names:
+            if n:
+                sym_rev.setdefault(n.lower(), set()).add(f)
+    for tok in idents:
+        for f in sym_rev.get(tok, ()):
+            scores[f] = scores.get(f, 0) + _W_SYMBOL
+
+    for c in chunks:
+        f = c.get("file")
+        if not f:
+            continue
+        low = (c.get("content") or "").lower()
+        hit = sum(low.count(tok) for tok in idents)
+        if hit:
+            scores[f] = scores.get(f, 0) + min(hit, _W_KEYWORD_CAP) * 0.5
+
+    if scores:
+        top_seed = [f for f, _ in sorted(scores.items(), key=lambda kv: -kv[1])[:top_k]]
+        mod2file, file2mod, importers = {}, {}, {}
+        for f in by_file:
+            mod = f[:-3] if f.endswith(".py") else f
+            mod = mod.replace("/", ".")
+            mod2file[mod] = f
+            file2mod[f] = mod
+            for imp in by_file[f].get("imports", []):
+                importers.setdefault(imp, set()).add(f)
+        for f in top_seed:
+            for imp in by_file.get(f, {}).get("imports", []):
+                nb = mod2file.get(imp)
+                if nb and nb != f:
+                    scores[nb] = scores.get(nb, 0) + _W_NEIGHBOR
+            for importer in importers.get(file2mod.get(f, ""), ()):
+                if importer != f:
+                    scores[importer] = scores.get(importer, 0) + _W_NEIGHBOR
+
+    ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+    out = []
+    for f, sc in ranked[:top_k]:
+        if sc <= 0:
+            continue
+        out.append({"file": f, "score": round(sc, 2), "index": by_file.get(f, {})})
+    return out
+
+
+def render_context(ranked: List[Dict], chunks: List[Dict],
+                   max_tokens: int = 6000, ratio: int = 3) -> str:
+    budget = max(1, max_tokens) * ratio
+    chunks_by_file: Dict[str, List[Dict]] = {}
+    for c in chunks:
+        chunks_by_file.setdefault(c.get("file"), []).append(c)
+
+    lines: List[str] = []
+    used = 0
+    for item in ranked:
+        f = item["file"]
+        idx = item.get("index") or {}
+        seg: List[str] = []
+        seg.append(f"\n===== FILE: {f}  (相关度 {item['score']}) =====")
+        sig_syms: List[str] = []
+        for c in idx.get("classes", []):
+            methods = ",".join(c.get("methods", [])[:12])
+            sig_syms.append(f"class {c['name']}(L{c.get('line','?')}){{ {methods} }}")
+        for fn in idx.get("functions", []):
+            args = ",".join(fn.get("args", [])[:8])
+            sig_syms.append(f"def {fn['name']}({args}) (L{fn.get('line','?')})")
+        if idx.get("imports"):
+            seg.append("imports: " + ", ".join(idx["imports"][:20]))
+        if sig_syms:
+            seg.append("symbols: " + " | ".join(sig_syms[:25]))
+        related = sorted(chunks_by_file.get(f, []),
+                         key=lambda c: len(c.get("content") or ""), reverse=True)
+        for c in related[:6]:
+            code = c.get("content") or ""
+            block = f"--- L{c.get('start_line','?')}-{c.get('end_line','?')} ---\n{code}"
+            seg.append(block)
+        seg_txt = "\n".join(seg)
+        if used + len(seg_txt) > budget:
+            lines.append(seg_txt[:max(0, budget - used)])
+            break
+        lines.append(seg_txt)
+        used += len(seg_txt)
+        if used >= budget:
+            break
+    return "\n".join(lines).strip()
+
 
 def _first(d: Dict[str, Any], *keys: str, default: str = "") -> str:
-    """从 dict 里按优先级取第一个非空字符串值（modules/key_files 内部键不固定）。"""
     for k in keys:
         v = d.get(k)
         if v:
@@ -65,124 +214,85 @@ def _first(d: Dict[str, Any], *keys: str, default: str = "") -> str:
 
 
 def _render_merged_code_map(cm) -> str:
-    """把 MergedCodeMap（pydantic 对象）渲染成喂模型的工程地图文本。
-
-    顶层强类型字段直接用属性访问（overview/file_count/...），
-    modules/key_files/dependencies 内部键 pydantic 不约束，保留容错取法。
-    """
-    lines: List[str] = []
-    lines.append("=== 工程总览 ===")
-    lines.append(cm.overview or "(无)")
-    lines.append("")
-
+    lines: List[str] = ["=== 工程总览 ===", cm.overview or "(无)", ""]
     if cm.modules:
         lines.append("=== 模块 ===")
         for m in cm.modules:
-            if not isinstance(m, dict):
-                continue
-            name = _first(m, "name", "path", default="module")
-            resp = _first(m, "responsibility", "summary", "desc", default="")
-            files = m.get("files") or m.get("file_count") or ""
-            files_txt = (", ".join(map(str, files)) if isinstance(files, list)
-                         else str(files)) if files else ""
-            tail = f" ({files_txt})" if files_txt else ""
-            lines.append(f"- {name}: {resp}{tail}")
+            if isinstance(m, dict):
+                name = _first(m, "name", "path", default="module")
+                resp = _first(m, "responsibility", "summary", default="")
+                lines.append(f"- {name}: {resp}")
         lines.append("")
-
     if cm.key_files:
         lines.append("=== 关键文件 ===")
         for f in cm.key_files:
-            if not isinstance(f, dict):
-                continue
-            path = _first(f, "file", "path", default="?")
-            role = _first(f, "role", "purpose", default="")
-            syms = f.get("symbols") or f.get("public_api") or []
-            syms_txt = ", ".join(map(str, syms)) if isinstance(syms, list) else str(syms)
-            sym_part = f" symbols: {syms_txt}" if syms_txt else ""
-            lines.append(f"- {path} [{role}]{sym_part}")
+            if isinstance(f, dict):
+                path = _first(f, "file", "path", default="?")
+                role = _first(f, "role", "purpose", default="")
+                lines.append(f"- {path} [{role}]")
         lines.append("")
-
-    if cm.dependencies:
-        lines.append("=== 依赖关系 ===")
-        for d in cm.dependencies[:50]:   # 截断防膨胀（reduce 已压预算，这里仅保险丝）
-            if isinstance(d, dict):
-                src = _first(d, "from", "source", default="?")
-                dst = _first(d, "to", "target", default="?")
-                typ = _first(d, "type", default="")
-                typ_part = f" [{typ}]" if typ else ""
-                lines.append(f"- {src} -> {dst}{typ_part}")
-            else:
-                lines.append(f"- {d}")
-        lines.append("")
-
-    if cm.risks:
-        lines.append("=== 已识别风险 ===")
-        for r in cm.risks:
-            lines.append(f"- {r}")
-        lines.append("")
-
-    if cm.unknowns:
-        lines.append("=== 未确认项 ===")
-        for u in cm.unknowns[:20]:
-            lines.append(f"- {u}")
-        lines.append("")
-
-    lines.append(f"[统计] file_count={cm.file_count} chunk_count={cm.chunk_count}")
     return "\n".join(lines).strip()
 
 
 class CodeBundleResolver:
-    """解析代码包：读 store 的真实 get_meta/get_map，按 status 分流。"""
-
-    def resolve(self, bundle_id: str, query: str = "") -> CodeBundleResolveResult:
+    def resolve(self, bundle_id: str, query: str = "",
+                top_k: Optional[int] = None) -> CodeBundleResolveResult:
         bundle_id = str(bundle_id or "").strip()
         if not bundle_id:
-            return CodeBundleResolveResult(status="missing", bundle_id="",
-                                           text=_MISSING_TEXT)
-
+            return CodeBundleResolveResult(status="missing", bundle_id="", text=_MISSING_TEXT)
         try:
             from app.skills.code.bundle.store import code_bundle_store
+            from app.skills.code.bundle.config import code_bundle_cfg
 
             meta = code_bundle_store.get_meta(bundle_id)
             if not meta:
-                logger.warning(f"[CodeBundleResolver] bundle 不存在: {bundle_id}")
-                return CodeBundleResolveResult(status="missing", bundle_id=bundle_id,
-                                               text=_MISSING_TEXT)
-
+                return CodeBundleResolveResult(status="missing", bundle_id=bundle_id, text=_MISSING_TEXT)
             status = (meta.status or "").lower()
             if status in _PENDING_STATUS:
-                logger.info(f"[CodeBundleResolver] 索引未就绪 bundle={bundle_id} status={status}")
-                return CodeBundleResolveResult(status="not_ready", bundle_id=bundle_id,
-                                               text=_NOT_READY_TEXT)
+                return CodeBundleResolveResult(status="not_ready", bundle_id=bundle_id, text=_NOT_READY_TEXT)
             if status == "failed":
-                logger.warning(f"[CodeBundleResolver] 索引建立失败 bundle={bundle_id}")
-                return CodeBundleResolveResult(status="failed", bundle_id=bundle_id,
-                                               text=_FAILED_TEXT)
-            # 非 ready 的其它未知态也按未就绪兜底，避免把脏状态喂模型
+                return CodeBundleResolveResult(status="failed", bundle_id=bundle_id, text=_FAILED_TEXT)
             if status != "ready":
-                return CodeBundleResolveResult(status="not_ready", bundle_id=bundle_id,
-                                               text=_NOT_READY_TEXT)
+                return CodeBundleResolveResult(status="not_ready", bundle_id=bundle_id, text=_NOT_READY_TEXT)
+
+            symbols = code_bundle_store.get_symbols(bundle_id)
+            symbols = [s if isinstance(s, dict) else _chunk_to_dict(s) for s in (symbols or [])]
+            chunks = [_chunk_to_dict(c) for c in (code_bundle_store.get_chunks(bundle_id) or [])]
+
+            if symbols or chunks:
+                # P1-3：top_k 参数覆盖 config
+                eff_top_k = top_k if top_k is not None else code_bundle_cfg.recall_top_files
+                ranked = rank_files(query, symbols, chunks, top_k=eff_top_k)
+                if ranked:
+                    text = render_context(
+                        ranked, chunks,
+                        max_tokens=code_bundle_cfg.recall_max_tokens,
+                        ratio=code_bundle_cfg.token_est_ratio,
+                    )
+                    if text:
+                        modules = sorted({(r["file"].split("/")[0] if "/" in r["file"] else r["file"])
+                                          for r in ranked})
+                        return CodeBundleResolveResult(
+                            status="ok", text=text, bundle_id=bundle_id,
+                            files=len(ranked), modules=list(modules),
+                        )
 
             cm = code_bundle_store.get_map(bundle_id)
             if not cm:
-                logger.warning(f"[CodeBundleResolver] map 为空 bundle={bundle_id}")
                 return CodeBundleResolveResult(status="empty", bundle_id=bundle_id)
-
             text = _render_merged_code_map(cm)
             if not text:
                 return CodeBundleResolveResult(status="empty", bundle_id=bundle_id)
-
             modules = [_first(m, "name", "path", default="")
                        for m in (cm.modules or []) if isinstance(m, dict)]
-            modules = [m for m in modules if m]
             return CodeBundleResolveResult(
                 status="ok", text=text, bundle_id=bundle_id,
-                files=int(cm.file_count or 0), modules=modules,
+                files=int(cm.file_count or 0), modules=[m for m in modules if m],
             )
         except Exception as e:
             logger.error(f"[CodeBundleResolver] 解析失败 bundle={bundle_id}: {e}", exc_info=True)
-            return CodeBundleResolveResult(
-                status="error", bundle_id=bundle_id, error=str(e)[:200])
+            # P3-2：统一 failed（不再用 error）
+            return CodeBundleResolveResult(status="failed", bundle_id=bundle_id, error=str(e)[:200])
 
 
 code_bundle_resolver = CodeBundleResolver()

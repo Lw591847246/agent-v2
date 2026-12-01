@@ -1,4 +1,5 @@
 """app/infrastructure/repositories/task_repo.py
+任务仓储：任务状态、进度、产物的持久化。
 统一任务仓储（V2）：finish 支持 outputs；新增启动期僵尸任务回收。
 
 本批改动（定点）：fail() 写端收口节点状态。

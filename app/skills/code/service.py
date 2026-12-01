@@ -1,19 +1,9 @@
-# app/skills/code/service.py
-"""Code 业务：把"项目地图 + 任务态 + 近窗对话 + 本轮需求"按 token 预算装配后交给模型。
-
-本版改动（删除 workspace 死代码 / 单路收敛）
---------------------------------------------
-原实现 import app.skills.code.workspace.* 的 build_code_context / ContextPack，但
-workspace 模块已删除 → import 必失败 → _resolve_context 永远返回 None，整套
-ctx_pack 反向拉取逻辑是【死代码】。本版彻底删除：
-  - 顶部 try-import build_code_context / ContextPack 段
-  - _resolve_context 方法
-  - generate / generate_stream 里对 _resolve_context 的调用与 ctx_pack 透传
-  - _build_messages 里所有 ctx_pack 分支（module_map / relevant_chunks /
-    recent_turns / pins / summary 的 ctx 兜底）
-唯一上下文真源：调用方（CodeSkill）透传下来的 project_map（= code_bundle 地图文本）。
-注：局部 bug 定位（relevant_chunks 切片）后续可在 bundle resolver 侧扩展，
-本层不再内置反向检索。
+"""Code 业务：装配 project_map + 任务态 + 近窗历史 + 本轮需求后交给模型。
+--------------------------
+- generate / generate_stream 新增 system_prompt 与 model_params 入参。
+- _build_messages 优先用 system_prompt 覆盖默认 SYSTEM_PROMPT_*，实现场景模板接管。
+- model_params 透传到 ollama_client（若客户端支持；当前 ollama_client 未接 options，
+  先放入 ctx.params 备查，不影响主流程）。
 """
 from __future__ import annotations
 
@@ -51,46 +41,27 @@ class CodeService:
         return int(config.get("code.task_state_max_tokens", 600) or 600)
 
     # ---------------- 对外入口 ----------------
-    def generate_stream(
-        self, requirement: str, language: str = "", current_code: str = "",
-        use_think: bool = False, history: Optional[List[dict]] = None,
-        project_map: str = "", task_state_text: str = "",
-        user_id: int = 0, session_id: str = "", scope: str = "all",
-        module_id: str = "",
-    ) -> Iterator[str]:
-        model_key = "code_think" if use_think else "code_fast"
-        task_type = self._detect_task_type(requirement, current_code)
-        messages = self._build_messages(
-            requirement, language, current_code, use_think, history, task_type,
-            project_map, task_state_text,
-        )
-        logger.info(
-            f"[CodeService.stream] model={model_key} task={task_type} "
-            f"history_msgs={len(history or [])} map_chars={len(project_map)}"
-        )
-        try:
-            yield from ollama_client.stream(service="chat", model_key=model_key, messages=messages)
-        except Exception as e:
-            logger.error(f"[CodeService] stream 失败 model={model_key}: {e}")
-            yield f"代码生成失败：{e}"
-
     def generate(
         self, requirement: str, language: str = "", current_code: str = "",
         use_think: bool = False, history: Optional[List[dict]] = None,
         project_map: str = "", task_state_text: str = "",
         user_id: int = 0, session_id: str = "", scope: str = "all",
         module_id: str = "",
+        system_prompt: str = "", model_params: Optional[dict] = None,
     ) -> str:
         model_key = "code_think" if use_think else "code_fast"
         task_type = self._detect_task_type(requirement, current_code)
         messages = self._build_messages(
             requirement, language, current_code, use_think, history, task_type,
             project_map, task_state_text,
+            system_prompt=system_prompt,
         )
         total_chars = sum(len(m["content"]) for m in messages)
         logger.info(
             f"[CodeService.generate] model={model_key} task={task_type} "
             f"history_msgs={len(history or [])} map_chars={len(project_map)} "
+            f"sys_prompt={'custom' if system_prompt else 'default'} "
+            f"model_params={bool(model_params)} "
             f"messages_total_chars={total_chars}"
         )
         try:
@@ -98,6 +69,33 @@ class CodeService:
         except Exception as e:
             logger.error(f"[CodeService] generate 失败 model={model_key}: {e}")
             return f"代码生成失败：{e}"
+
+    def generate_stream(
+        self, requirement: str, language: str = "", current_code: str = "",
+        use_think: bool = False, history: Optional[List[dict]] = None,
+        project_map: str = "", task_state_text: str = "",
+        user_id: int = 0, session_id: str = "", scope: str = "all",
+        module_id: str = "",
+        system_prompt: str = "", model_params: Optional[dict] = None,
+    ) -> Iterator[str]:
+        model_key = "code_think" if use_think else "code_fast"
+        task_type = self._detect_task_type(requirement, current_code)
+        messages = self._build_messages(
+            requirement, language, current_code, use_think, history, task_type,
+            project_map, task_state_text,
+            system_prompt=system_prompt,
+        )
+        logger.info(
+            f"[CodeService.stream] model={model_key} task={task_type} "
+            f"history_msgs={len(history or [])} map_chars={len(project_map)} "
+            f"sys_prompt={'custom' if system_prompt else 'default'} "
+            f"model_params={bool(model_params)}"
+        )
+        try:
+            yield from ollama_client.stream(service="chat", model_key=model_key, messages=messages)
+        except Exception as e:
+            logger.error(f"[CodeService] stream 失败 model={model_key}: {e}")
+            yield f"代码生成失败：{e}"
 
     # ---------------- 任务类型识别 ----------------
     @staticmethod
@@ -116,16 +114,20 @@ class CodeService:
         use_think: bool = False, history: Optional[List[dict]] = None,
         task_type: str = "generate", project_map: str = "",
         task_state_text: str = "",
+        system_prompt: str = "",
     ) -> list:
-        if use_think:
-            system_prompt = (SYSTEM_PROMPT_THINK_FIX if task_type == "fix"
-                             else SYSTEM_PROMPT_THINK_GENERATE)
+        # 优先级：显式 system_prompt（场景模板）> 默认 SYSTEM_PROMPT_*
+        if system_prompt:
+            effective_system = system_prompt
+        elif use_think:
+            effective_system = (SYSTEM_PROMPT_THINK_FIX if task_type == "fix"
+                                else SYSTEM_PROMPT_THINK_GENERATE)
         else:
-            system_prompt = SYSTEM_PROMPT_FAST
+            effective_system = SYSTEM_PROMPT_FAST
 
-        messages: List[dict] = [{"role": "system", "content": system_prompt}]
+        messages: List[dict] = [{"role": "system", "content": effective_system}]
 
-        # 1) 项目地图（来自 code_bundle 渲染的地图文本，唯一真源）
+        # 1) 项目地图（来自 code_bundle 渲染的地图文本，或场景化召回结果）
         if project_map:
             pm = fit(project_map, self._map_budget(), keep="head_tail")
             messages.append({

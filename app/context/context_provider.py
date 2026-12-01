@@ -1,11 +1,13 @@
 # app/context/context_provider.py
 """上下文构建：window/summary/recent_intents + 附件解析 + 引用注入。
-
+上下文构建：会话窗口 + summary + 附件解析 + 引用注入。
 本版改动
 --------
 resolve_many 透传本轮用户文本作为 query，供 code_bundle resolver 做相关性裁剪。
-（不需要 current_has_code_bundle：上下文是否带代码地图，由 skill 直接读
- Attachment.code_status 判定，service 不再反向探测。）
+会话权威绑定：若本轮 raw_attachments 未带 code_bundle，则按 session_id 查回
+上传时绑定的活跃 bundle（store.get_session_bundle），自动补一条
+{"file_id": bundle_id, "type": "code_bundle"}，使 code_bundle 召回分支被无条件
+激活——前端无需再传 bundle_id，后端只要会话收到请求就自动带代码。
 """
 from __future__ import annotations
 
@@ -36,10 +38,29 @@ class ContextProvider:
         except Exception as e:
             logger.warning(f"[ContextProvider] get_context failed: {e}")
 
-        # 2. 解析附件（把本轮 text 作为 query 透传，供 code_bundle 相关性裁剪）
-        attachments = attachment_resolver.resolve_many(raw_attachments or [], query=text)
+        # 2. 会话权威绑定：本轮没显式带 code_bundle 时，按 session 查回活跃 bundle 补进去
+        raw = list(raw_attachments or [])
+        try:
+            has_bundle = any(
+                isinstance(r, dict) and (r.get("type") or "") == "code_bundle"
+                for r in raw
+            )
+            if not has_bundle and session_id:
+                from app.skills.code.bundle.store import code_bundle_store
+                bid = code_bundle_store.get_session_bundle(session_id)
+                if bid:
+                    raw.append({"file_id": bid, "type": "code_bundle"})
+                    logger.info(
+                        f"[ContextProvider] 会话绑定自动注入 code_bundle "
+                        f"session={session_id[:8]} bundle={bid[:8]}"
+                    )
+        except Exception as e:
+            logger.warning(f"[ContextProvider] 注入会话 bundle 失败（忽略）: {e}")
 
-        # 3. 引用解析（没附件时才尝试注入）
+        # 3. 解析附件（把本轮 text 作为 query 透传，供 code_bundle 相关性裁剪）
+        attachments = attachment_resolver.resolve_many(raw, query=text)
+
+        # 4. 引用解析（没附件时才尝试注入）
         if not attachments and text:
             try:
                 injected = reference_resolver.resolve(
@@ -51,7 +72,7 @@ class ContextProvider:
             except Exception as e:
                 logger.warning(f"[ContextProvider] 引用解析失败: {e}")
 
-        # 4. 组装
+        # 5. 组装
         return RequestContext(
             text=text,
             user_id=user_id,

@@ -1,5 +1,5 @@
 # app/contracts/result.py
-"""统一返回契约：Result + Part 构造器 + build_output。"""
+"""统一返回契约：Result + Part 构造器 + build_output。结果契约：Result / StreamResult / error_part 等统一返回结构。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field

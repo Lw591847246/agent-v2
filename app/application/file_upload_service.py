@@ -7,6 +7,8 @@
   消除 skills/infrastructure 反向依赖，也修复 A.0 冒烟找不到真实模块的问题。
 - save_bundle_files 在写盘前对可文本解码的内容调用 redact_bytes，
   盘上内容、参与扫描的内容、sha256/size 全部基于脱敏后字节。
+- final=True 定稿时，绑定 session_id -> bundle_id（写 Redis），
+  使后续 chat 请求无需前端再传 bundle_id，后端按会话自查即可自动召回代码。
 """
 from __future__ import annotations
 
@@ -250,7 +252,7 @@ class FileUploadService:
 
     def save_bundle_files(self, bundle_id: str, session_id: str, user_id: int,
                           batch_id: str, files: list, final: bool) -> dict:
-        """分批上传代码目录；final=true 时触发后台扫描。"""
+        """分批上传代码目录；final=true 时绑定会话并触发后台扫描。"""
         import hashlib
 
         from app.skills.code.bundle.contracts import BundleFile, BundleMeta
@@ -309,6 +311,14 @@ class FileUploadService:
         code_bundle_store.set_meta(meta)
 
         if final:
+            # 关键：绑定 session -> bundle，使 chat 端可凭会话自动召回，无需前端再传 bundle_id
+            if session_id:
+                try:
+                    code_bundle_store.set_session_bundle(session_id, bundle_id)
+                    logger.info("[FileUpload] 已绑定 session=%s -> bundle=%s"
+                                % (session_id[:8] if session_id else "-", bundle_id[:8]))
+                except Exception as e:
+                    logger.warning("[FileUpload] 绑定 session->bundle 失败（忽略）: %s" % e)
             from app.skills.code.bundle.dispatcher import get_code_bundle_dispatcher
             get_code_bundle_dispatcher().dispatch(bundle_id)
 

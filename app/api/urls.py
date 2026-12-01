@@ -1,7 +1,5 @@
 # app/api/urls.py
-"""URL 常量。"""
-
-
+"""URL 常量注册表，集中管理对外路径。"""
 class UrlRegistry:
     AUTH_LOGIN = "/front/v1/login"
     AUTH_REGISTER = "/front/v1/user/add"

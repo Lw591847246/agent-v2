@@ -1,5 +1,8 @@
 # app/application/action_service.py
-"""卡片点击 action 处理。"""
+
+"""卡片 action 服务：处理用户点击卡片后的业务动作。"""
+
+
 from __future__ import annotations
 
 from app.context.flow_state_store import flow_state_store

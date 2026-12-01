@@ -1,18 +1,14 @@
 # app/bootstrap.py
-"""启动装配 + Skill 自检 + 安全基线自检。
+"""启动装配 + Skill 自检 + 安全基线自检 + task_profiles 场景装配。
 
-【本轮修复】
-1. 启动期强制校验签名密钥（assert_secure_config 现在在所有环境都会因"无密钥"而 fail-fast，
-   不再依赖 APP_ENV 是否设对）；同时新增 _self_check_security()：
-      - auth.require_download_auth=false 时打**显著** WARNING（这是上一版的头号裸奔开关）；
-      - 白名单里出现业务前缀时告警；
-      - CORS 通配 + allow_credentials 组合时自动降级为不携带凭据并告警。
-2. CORS 从写死的 ["*"] 改为配置驱动（cors.allow_origins / methods / headers /
-   allow_credentials）。默认仍是 * 以兼容现有前端，但生产必须收敛：
-      cors:
-        allow_origins: ["https://your-frontend.example.com"]
-        allow_credentials: false
+【本轮改动（P0-1）】
+task_profiles 拆层后，装配入口从 chat_service 下沉到 code skill 自己的 bootstrap：
+- 通用抽象在 app.infrastructure.task_profiles；
+- code 专属装配在 app.skills.code.task_profiles.bootstrap.init_code_task_profiles；
+- bootstrap.py 只负责调各 skill 的 bootstrap，不感知具体 skill 语义。
 """
+
+import inspect
 import os
 from typing import Optional
 
@@ -30,21 +26,46 @@ from app.middleware.request_id import RequestIdMiddleware
 from app.utils.signed_url import assert_secure_config
 
 
+def _load_code_runtime():
+    """显式 import code 域 store / resolver。fail-fast：导入失败直接抛异常。
+
+    P2-7：不再探测式 import，契约清晰，启动期即暴露错误。
+    """
+    try:
+        from app.skills.code.bundle.store import code_bundle_store
+        from app.skills.code.bundle.resolver import code_bundle_resolver
+    except Exception as e:
+        raise RuntimeError(
+            f"[Bootstrap] 无法导入 code store/resolver，请检查模块路径: {e}"
+        ) from e
+    return code_bundle_store, code_bundle_resolver
+
+
+def _init_skill_task_profiles() -> None:
+    """装配各 skill 的 task_profiles。每个 skill 自己注册 assembler 到 global_registry。"""
+    from app.skills.code.task_profiles.bootstrap import init_code_task_profiles
+
+    store, resolver = _load_code_runtime()
+    mysql_connection = None
+    ok = init_code_task_profiles(
+        store=store, resolver=resolver, mysql_connection=mysql_connection,
+    )
+    if not ok:
+        logger.warning(
+            "[Bootstrap] code task_profiles 装配失败，chat 将走 fallback 强制路由；"
+            "请检查 profiles/ 与 templates/ 目录"
+        )
+
+
 def create_app(lifespan=None) -> FastAPI:
-    # 所有环境都必须有可用签名密钥，否则任何人都能伪造图片/缩略图/下载链接签名
     assert_secure_config()
 
-    # 交互式文档 / OpenAPI 规范会枚举整套接口面，给攻击者当"地图"。
-    # 默认：非生产开放、生产关闭（app.docs_enabled 可显式覆盖）。
     docs_enabled = config.get("app.docs_enabled", None)
     if docs_enabled is None:
         docs_enabled = str(app_settings.env or "").strip().lower() not in {
             "prod", "production", "prd"
         }
     docs_enabled = bool(docs_enabled)
-    # B3 defense in depth: warn when APP_ENV and yml app.env disagree. Env decision
-    # (docs / signing secret) is unified on APP_ENV (app_settings.env now prefers it);
-    # here we only surface the mismatch to the log so ops cannot be misled.
     _yml_env = str(config.get("app.env") or "").strip().lower()
     _deploy_env = (os.getenv("APP_ENV") or os.getenv("ENV") or "").strip().lower()
     if _deploy_env and _yml_env and _deploy_env != _yml_env:
@@ -83,26 +104,20 @@ def create_app(lifespan=None) -> FastAPI:
     )
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(AccessLogMiddleware)
-    # RequestIdMiddleware 保持在**最后 add**（即中间件栈最外层）：
-    # 纯 ASGI 实现在调用下游前 set contextvar，内层 BaseHTTPMiddleware 派生的
-    # task 才能继承；顺序变了会导致内层日志取不到 trace_id。
     app.add_middleware(RequestIdMiddleware)
 
     register_exception_handlers(app)
     mysql_pool.init()
 
-    # 1. 发现并注册所有 Skill（必须在 include_router 前）
     from app.registry import auto_discover_skills
     skill_count = auto_discover_skills()
     logger.info(f"[Bootstrap] 共注册 {skill_count} 个 Skill")
 
-    # 2. 自检：Intent 是否全覆盖
-    _self_check_intents()
+    _init_skill_task_profiles()
 
-    # 3. 自检：安全基线
+    _self_check_intents()
     _self_check_security()
 
-    # 4. 挂载路由
     from app.api.router import api_router
     app.include_router(api_router)
 
@@ -111,7 +126,6 @@ def create_app(lifespan=None) -> FastAPI:
 
 
 def _self_check_intents() -> None:
-    """启动自检：Intent 是否都有对应 Skill。"""
     from app.registry.skill_registry import registry
     from app.scheduler.intents import Intent
 
@@ -125,7 +139,6 @@ def _self_check_intents() -> None:
 
 
 def _self_check_security() -> None:
-    """启动自检：把"配置层能一把裸奔全站"的开关显式打出来。"""
     bad = []
 
     try:
@@ -138,14 +151,12 @@ def _self_check_security() -> None:
             "（只该在灰度期短暂使用，请立刻置 true）"
         )
 
-    # 白名单里不该出现业务前缀
     _BIZ_HINTS = ("/agent", "/tts", "/upload", "/download", "/sign", "/job")
     for rule in (auth_settings.white_list or []):
         r = (rule or "").strip()
         if r and any(h in r for h in _BIZ_HINTS):
             bad.append(f"auth.white_list 含业务路径：{r}（会让业务接口匿名可访问）")
 
-    # 运维端点既无 token 也无 IP 白名单 -> 会被 fail-closed 成 404，提示运维
     if not auth_settings.ops_token and not auth_settings.ops_allow_ips:
         logger.info(
             "[Security] 未配置 auth.ops_token / auth.ops_allow_ips："
@@ -155,5 +166,3 @@ def _self_check_security() -> None:
     if bad:
         for b in bad:
             logger.error(f"[Security][BASELINE] {b}")
-
-

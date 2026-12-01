@@ -1,5 +1,5 @@
 # app/contracts/scheduler.py
-"""Scheduler + ParameterProvider 契约。"""
+"""Scheduler + ParameterProvider 契约。调度契约：BaseScheduler / BaseParameterProvider / RoutingDecision。"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

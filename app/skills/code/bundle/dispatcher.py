@@ -9,7 +9,7 @@ from typing import List, Optional
 
 from app.core.gpu_lock import GPUResource, gpu_lock
 from app.core.logger import logger
-from app.infrastructure.scanning.base import ModelExecutor
+from app.infrastructure.scanning.base import ModelExecutor, ScanSink
 from app.infrastructure.scanning.contracts import (
     DocumentMap, FileRecord, ScanProgress, ScanResult,
 )
@@ -45,6 +45,16 @@ class _BundleReader(RawFileReader):
         return code_bundle_store.read_raw(bundle_id, storage_key)
 
 
+class _BundleScanSink(ScanSink):
+    """把扫描期的切片 / 符号索引落到 CodeBundleStore。"""
+
+    def on_chunks(self, bundle_id, chunks):
+        code_bundle_store.set_chunks(bundle_id, chunks)
+
+    def on_symbols(self, bundle_id, indexes, reverse):
+        code_bundle_store.set_symbols(bundle_id, indexes, reverse)
+
+
 class CodeBundleDispatcher:
     def __init__(self):
         self._executor_pool = ThreadPoolExecutor(
@@ -57,6 +67,7 @@ class CodeBundleDispatcher:
             retry=code_bundle_cfg.retry,
             token_est_ratio=code_bundle_cfg.token_est_ratio,
         )
+        self._sink = _BundleScanSink()
         adapter_registry.register(CodeAdapter())
 
     def dispatch(self, bundle_id: str) -> None:
@@ -108,6 +119,8 @@ class CodeBundleDispatcher:
                 files=records,
                 progress=progress,
                 on_progress=_on_progress,
+                sink=self._sink,
+                static_index=code_bundle_cfg.use_static_index,
             )
             for amap in result.maps:
                 code_bundle_store.set_adapter_map(bundle_id, amap)

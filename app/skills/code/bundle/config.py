@@ -12,6 +12,7 @@ def _get(key: str, default):
 
 
 class CodeBundleConfig:
+    # ---------- 上传 / 体量 ----------
     @property
     def max_total_mb(self) -> int:
         return int(_get("code.bundle_max_total_mb", 200))
@@ -28,6 +29,7 @@ class CodeBundleConfig:
     def upload_batch_files(self) -> int:
         return int(_get("code.bundle_upload_batch_files", 30))
 
+    # ---------- 切片 ----------
     @property
     def code_chunk_tokens(self) -> int:
         return int(_get("code_scan.chunk_tokens", 1200))
@@ -36,6 +38,7 @@ class CodeBundleConfig:
     def code_chunk_overlap_tokens(self) -> int:
         return int(_get("code_scan.chunk_overlap_tokens", 120))
 
+    # ---------- LLM 路径（静态索引关闭时使用） ----------
     @property
     def map_model(self) -> str:
         return str(_get("code_scan.map_model", "code_fast"))
@@ -52,8 +55,6 @@ class CodeBundleConfig:
     def reduce_max_tokens(self) -> int:
         return int(_get("code_scan.reduce_max_tokens", 2000))
 
-    # ★ 新增：单次归并调用【输入侧】的 token 上限（分批/树状归并的切批依据）。
-    #   与 reduce_max_tokens（模型【输出】上限）区分开；必须小于模型上下文窗口。
     @property
     def reduce_input_max_tokens(self) -> int:
         return int(_get("code_scan.reduce_input_max_tokens", 6000))
@@ -77,6 +78,23 @@ class CodeBundleConfig:
     @property
     def slices_max_tokens(self) -> int:
         return int(_get("code.code_slices_max_tokens", 6000))
+
+    # ---------- 静态索引起步方案（新增） ----------
+    @property
+    def use_static_index(self) -> bool:
+        """True=上传秒级建静态索引、修 bug 走召回（默认）；False=退回 LLM MapReduce。"""
+        v = _get("code_scan.use_static_index", True)
+        if isinstance(v, str):
+            return v.strip().lower() in ("1", "true", "yes", "on")
+        return bool(v)
+
+    @property
+    def recall_top_files(self) -> int:
+        return int(_get("code.recall_top_files", 6))
+
+    @property
+    def recall_max_tokens(self) -> int:
+        return int(_get("code.recall_max_tokens", 6000))
 
 
 code_bundle_cfg = CodeBundleConfig()

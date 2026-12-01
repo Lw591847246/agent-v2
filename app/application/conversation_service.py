@@ -1,5 +1,5 @@
 """会话服务。
-
+会话与消息管理：会话创建、历史查询、消息落库、标题生成。
 本轮修复（越权写入 P0-1）新增会话准入三件套：
     is_owned / assert_owned / resolve_session
 所有 "客户端传入 session_id" 的入口都必须先过 resolve_session：

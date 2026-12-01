@@ -1,5 +1,5 @@
 """异步任务统一入口：create / progress / finish / fail / outputs 落库。
-
+后台任务执行器：并发控制 + 用户配额 + 状态追踪。
 V2 加固（保留）：
 - BoundedSemaphore 并发闸：物理掐断内存/DB 连接池/GPU 排队峰值
 - submit 非阻塞：闸满直接拒绝，不拖住 web 线程

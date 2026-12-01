@@ -1,4 +1,6 @@
 # app/api/router.py
+
+"""API 路由注册：protected / public / download 三组，避免默认鉴权误伤签名下载。"""
 from fastapi import APIRouter, Depends
 
 from app.api.deps import current_user

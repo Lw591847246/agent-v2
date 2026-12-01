@@ -1,4 +1,7 @@
 # app/infrastructure/scanning/registry.py
+
+"""Adapter 注册表：按优先级选择适配器。"""
+
 from __future__ import annotations
 
 from typing import Dict, List, Optional

@@ -1,7 +1,5 @@
 # app/skills/code/bundle/adapter.py
 """CodeAdapter：代码函数/类感知切片 + 代码 prompt + CodeMap。
-
-本轮修复
 --------
 - D1：_split_by_token 改为按【整批序列化字符数】切批，不再累加单条 token，
   避免 JSON 数组结构字符导致超限批。
@@ -24,6 +22,7 @@ from app.infrastructure.scanning.contracts import (
 from app.skills.code.bundle import prompts
 from app.skills.code.bundle.config import code_bundle_cfg
 from app.utils.redact import redact_text
+from app.skills.code.bundle import symbol_index as _sym
 
 
 _BLOCK_START_RE = re.compile(
@@ -116,6 +115,19 @@ class CodeAdapter(DocumentAdapter):
                     content=body, token_est=_estimate_tokens(body, ratio),
                 ))
         return chunks
+
+    # ---------------- 静态符号索引（静态索引起步方案） ----------------
+    def build_symbol_index(self, file: FileRecord, content: bytes):
+        """Python/JS/TS/Vue 用 ast/正则毫秒级抽取符号骨架；失败返回 None。"""
+        try:
+            text = content.decode("utf-8", errors="replace")
+        except Exception:
+            return None
+        idx = _sym.build(file.relpath, text)
+        # 至少抽到符号或依赖才算有效索引，否则返回 None 让 scanner 跳过
+        if idx and (idx.get("classes") or idx.get("functions") or idx.get("imports")):
+            return idx
+        return None
 
     @staticmethod
     def _split_by_window(lines, start, end, max_tokens, ratio):

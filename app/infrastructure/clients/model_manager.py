@@ -1,4 +1,7 @@
 # app/infrastructure/clients/model_manager.py
+
+"""模型管理器：按 task_type 选择模型、keep_alive 管理。"""
+
 import requests
 from app.config.loader import config
 from app.core.gpu_lock import gpu_lock
