@@ -1,4 +1,4 @@
-"""MySQL 连接池"""
+"""MySQL 连接池：初始化、获取连接、健康检查。"""
 import pymysql
 from dbutils.pooled_db import PooledDB
 

@@ -1,5 +1,5 @@
 # app/contracts/errors.py
-"""契约层异常定义：Skill 内部抛出，Executor 捕获后转 error_part。"""
+"""契约层异常定义：Skill 内部抛出，Executor 捕获后转 error_part。错误契约：SkillError / ValidationError 等业务异常基类。"""
 from __future__ import annotations
 
 

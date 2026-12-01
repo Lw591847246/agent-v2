@@ -1,5 +1,5 @@
 # app/contracts/skill.py
-"""Skill 基类：所有能力的唯一实现入口。"""
+"""Skill 基类：所有能力的唯一实现入口。Skill 契约：BaseSkill 定义技能的统一接口与元数据。"""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

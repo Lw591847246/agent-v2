@@ -1,5 +1,5 @@
 # app/context/conversation_orchestrator.py
-"""回合后置处理：feedback 记录 + summary 触发。"""
+"""回合后置处理：feedback 记录 + summary 触发。会话编排：一轮对话结束后的后置处理（记忆、状态更新）"""
 from __future__ import annotations
 
 from typing import Optional

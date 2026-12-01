@@ -1,0 +1,1 @@
+# app/infrastructure/scanning/adapters/__init__.py

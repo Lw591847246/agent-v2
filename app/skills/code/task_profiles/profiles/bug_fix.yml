@@ -1,0 +1,33 @@
+scene_id: bug_fix
+display_name: Bug 定位与修复
+description: 用户贴出报错堆栈/日志/异常，要求定位原因并给最小修复补丁。
+recall_mode: snippet
+recall_top_k: 10
+context_budget_chars: 7000
+prompt_template: bug_fix.txt
+output_schema: patch
+priority: 10
+skill: code_generate
+model_params:
+  temperature: 0.2
+  top_p: 0.9
+signals:
+  keywords_any:
+    - 报错
+    - 异常
+    - 堆栈
+    - traceback
+    - error
+    - exception
+    - 失败
+    - 崩溃
+    - 不生效
+    - bug
+  regex:
+    - 'line\s*\d+'
+    - '\.(py|js|ts|java|go):\d+'
+    - 'Error:'
+    - 'Traceback \(most recent call last\)'
+  examples:
+    - 启动后重新扫描失败 name xxx is not defined
+    - 运行到这一步抛 AttributeError

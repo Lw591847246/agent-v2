@@ -1,3 +1,5 @@
+"""Ollama 客户端：统一 chat / stream 调用入口。"""
+
 import requests
 import json
 from app.config.loader import config

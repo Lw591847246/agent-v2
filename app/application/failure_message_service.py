@@ -1,6 +1,7 @@
 """
 failure_message_service.py
 ==========================
+失败消息归一化：把各类错误统一成用户可读的失败格式。
 后端"任务失败落库"统一处理模块（供 update_message_content / 历史消息序列化复用）。
 
 设计目标（对齐前端已封装好的 MessageItem + CardRenderer）：

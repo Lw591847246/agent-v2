@@ -57,6 +57,8 @@ class Attachment:
     thumb_url: str = ""
     size: int = 0
     duration: float = 0.0       # 视频才有
+    code_text: str = ""         # ★新增：code_bundle 渲染出的工程地图文本（或提示文案）
+    code_status: str = ""       # ★新增：code_bundle 状态 ok|missing|empty|not_ready|failed|error
 
     # ---------- Handler 只用这三个访问接口 ----------
 
@@ -122,6 +124,9 @@ class Attachment:
 
     def is_audio(self) -> bool:
         return self.type == "audio"
+
+    def is_code_bundle(self) -> bool:
+        return self.type == "code_bundle"
 
     # ---------- 卡片用 ----------
 

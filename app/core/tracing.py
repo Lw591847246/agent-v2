@@ -1,4 +1,5 @@
-"""统一链路追踪核心（OpenTelemetry）。"""
+"""OpenTelemetry 追踪：FastAPI / requests instrument。"""
+
 from __future__ import annotations
 
 import functools

@@ -28,8 +28,17 @@ from app.application.file_upload_service import (
 from app.core.logger import logger
 from app.utils.signed_url import thumb_url, verify_url
 
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
+from typing import List
+import json
+
+
 router = APIRouter(prefix="/agent/v1/upload", tags=["上传"])
 thumb_router = APIRouter(prefix="/agent/v1/upload", tags=["上传"])
+bundle_router = APIRouter(prefix="/agent/v1/bundle", tags=["上传"])
+
 
 _CHUNK = 1024 * 1024
 
@@ -121,3 +130,69 @@ def get_thumb(file_id: str, exp: str = "", sig: str = "", user=OptionalUser):
         media_type="image/jpeg",
         headers={"Cache-Control": "public, max-age=3600"},
     )
+
+
+@bundle_router.post("/upload")
+async def upload_bundle(
+    session_id: str = Form(...),
+    bundle_id: str = Form(""),
+    batch_id: str = Form(...),
+    paths: str = Form(...),
+    final: bool = Form(False),
+    files: List[UploadFile] = File(...),
+    user=CurrentUser,
+):
+    from app.api.deps import assert_session_owned, uid_of
+    from app.application.file_upload_service import file_upload_service
+    from app.core.exceptions import BadRequestException
+
+    uid = uid_of(user)
+    sid = assert_session_owned(session_id, uid)
+
+    try:
+        rel_paths = json.loads(paths)
+    except Exception:
+        raise HTTPException(status_code=400, detail="paths 必须是 JSON 数组")
+    if not isinstance(rel_paths, list) or len(rel_paths) != len(files):
+        raise HTTPException(status_code=400, detail="paths 与 files 数量不一致")
+
+    pairs = []
+    for rel, f in zip(rel_paths, files):
+        try:
+            content = await f.read()
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"读取文件失败: {rel}")
+        pairs.append((rel, content))
+
+    try:
+        result = file_upload_service.save_bundle_files(
+            bundle_id=bundle_id, session_id=sid, user_id=uid,
+            batch_id=batch_id, files=pairs, final=final,
+        )
+    except BadRequestException:
+        raise
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"上传失败: {e}")
+    return JSONResponse(result)
+
+
+@bundle_router.get("/{bundle_id}/progress")
+async def bundle_progress(bundle_id: str, user=CurrentUser):
+    from app.api.deps import uid_of
+    from app.skills.code.bundle.store import code_bundle_store
+
+    uid = uid_of(user)
+    meta = code_bundle_store.get_meta(bundle_id)
+    if not meta or int(meta.user_id or 0) != uid:
+        raise HTTPException(status_code=404, detail="not found")
+    progress = code_bundle_store.get_progress(bundle_id)
+    return JSONResponse({
+        "bundle_id": bundle_id,
+        "status": meta.status,
+        "progress": progress.model_dump() if progress else None,
+        "categories": meta.categories,
+        "skipped": meta.skipped,
+        "file_count": meta.file_count,
+    })

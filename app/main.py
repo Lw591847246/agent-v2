@@ -1,4 +1,9 @@
 # app/main.py
+
+
+"""应用入口：FastAPI 实例 + lifespan 编排，负责启动期资源初始化与关闭清理。"""
+
+
 import os
 from pathlib import Path
 
@@ -49,6 +54,11 @@ async def lifespan(app):
     yield
 
     # ---- 关闭 ----
+    try:
+        from app.skills.code.bundle.dispatcher import shutdown_code_bundle_dispatcher
+        shutdown_code_bundle_dispatcher()
+    except Exception as e:
+        logger.warning(f"[Shutdown] bundle dispatcher 关闭失败: {e}")
     try:
         shutdown_conversation_background()
     except Exception as e:

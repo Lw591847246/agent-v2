@@ -1,22 +1,15 @@
-# app/skills/code/skill.py
-"""Code Skill：代码生成，支持快速模式(code_fast)与 Think 模式(code_think)。
-
-本版修复（附件注入断点）
-----------------------
-RouterParameterProvider 注入的附件键是 `attachments_obj`（= RequestContext.attachments，
-对象列表，元素含 .file_id/.name/.type），而旧 CodeSkill 读的是 `kwargs["attachments"]`，
-永远拿不到 → 即便路由修对，附件也进不了项目地图。
-本版把附件来源改为 `attachments_obj` 优先、兼容 `attachments`，整条 code 链路才真正闭环。
-
-注意：模型分档维持现状（不新增 code 分支）——
-- use_think=False → code_fast（deepseek-coder，直接出代码）
-- use_think=True  → code_think（deepseek-r1，带思考）
-是否需要推理由 _should_think 关键词 + 显式指令 + 长文本判定，不引入第三档。
+"""Code Skill：代码生成 / 修复 / 问答，支持 fast / think 双模式。
+--------------------------------
+1) execute / stream 显式接收 system_prompt / project_map / model_params，
+   由 task_profiles 场景层注入时完全接管模板，场景约束真正进模型。
+2) 仍保留 code_bundle 通道兜底：task_profiles 未注入时，从 code_bundle 附件的
+   code_text 取地图；显式 project_map 入参优先级更高。
+3) 非 bundle 通道的单文件代码附件仍走旧兜底（_load_project_map）。
 """
 from __future__ import annotations
 
 import re
-from typing import Iterator, List, Optional
+from typing import Iterator, List, Optional, Tuple
 
 from app.contracts.result import Result, text_part
 from app.contracts.skill import BaseSkill
@@ -24,24 +17,15 @@ from app.core.logger import logger
 from app.skills.code.service import code_service
 
 
-# 自动触发 Think 的关键词（复杂需求）
 _THINK_KEYWORDS = (
     "算法", "重构", "排查", "设计", "复杂", "优化", "架构",
     "分析", "调优", "深度", "思考", "逐步", "详细解释", "原理",
     "根因", "定位", "报错", "异常", "bug", "修复",
 )
+_FORCE_THINK_KEYWORDS = ("think", "深度思考", "r1", "请思考", "先思考")
 
-# 强制 Think 的显式指令
-_FORCE_THINK_KEYWORDS = (
-    "think", "深度思考", "r1", "请思考", "先思考",
-)
+_CODE_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+\-]*)\n(.*?)```", re.DOTALL)
 
-_CODE_BLOCK_RE = re.compile(
-    r"```(?:[a-zA-Z0-9_+\-]*)\n(.*?)```",
-    re.DOTALL,
-)
-
-# 视作代码/工程文本的扩展名（这些附件会被解析成【项目地图】喂进 code 链路）
 _CODE_EXTS = ("txt", "md", "py", "js", "ts", "java", "go", "c", "cpp", "h",
               "json", "yaml", "yml", "sql", "html", "css", "sh", "rs")
 
@@ -60,14 +44,8 @@ class CodeSkill(BaseSkill):
         "properties": {
             "requirement": {"type": "string", "description": "代码需求描述"},
             "language": {"type": "string", "description": "编程语言，可空"},
-            "use_think": {
-                "type": "boolean",
-                "description": "是否启用 Think 模式，可空（不传则自动判断）",
-            },
-            "history": {
-                "type": "array",
-                "description": "历史对话，用于延续上下文和提取代码快照",
-            },
+            "use_think": {"type": "boolean", "description": "是否启用 Think 模式，可空"},
+            "history": {"type": "array", "description": "历史对话"},
         },
         "required": ["requirement"],
     }
@@ -75,88 +53,114 @@ class CodeSkill(BaseSkill):
     category = "general"
     sync = True
     returns = ["text"]
-    # 代码任务可带可不带附件：带了源码附件则解析成项目地图；不声明 requires_attachments，
-    # 避免 RouterProvider 因缺 file_id 字段而强校验。附件统一从 attachments_obj 取。
     requires_attachments = []
     produces_outputs = False
     visible_to_l2 = True
     visible_to_planner = True
 
     def execute(
-            self,
-            requirement: str,
-            language: str = "",
-            use_think: Optional[bool] = None,
-            history: Optional[List[dict]] = None,
-            **kwargs,
+        self, requirement, language="", use_think=None, history=None,
+        system_prompt: str = "", project_map: str = "",
+        model_params: Optional[dict] = None, **kwargs,
     ) -> Result:
         if not requirement or not requirement.strip():
             return Result(parts=[text_part("请描述你的代码需求。")])
-
         history = history or []
         session_id = kwargs.get("session_id") or ""
+        user_id = int(kwargs.get("user_id") or 0)
+        scope = kwargs.get("scope") or "all"
+        module_id = kwargs.get("module_id") or ""
         attachments = self._get_attachments(kwargs)
         current_code = self._extract_last_code(history)
         think = self._should_think(requirement, use_think)
 
-        project_map = self._load_project_map(attachments, requirement, session_id)
+        effective_map = self._resolve_effective_map(
+            attachments, requirement, session_id, project_map,
+        )
+        if effective_map is None:
+            # 非就绪态（not_ready/failed/missing），直接给提示
+            return Result(parts=[text_part(self._last_notice)])
+
         task_state_text = self._load_task_state(session_id, requirement)
 
         logger.info(
             f"[CodeSkill] requirement_len={len(requirement)} use_think={think} "
-            f"has_snapshot={bool(current_code)} map_len={len(project_map)} "
-            f"attachments={len(attachments)} "
-            f"history_msgs={len(history)} session={session_id[:8] if session_id else '-'}"
+            f"map_len={len(effective_map)} map_src="
+            f"{'explicit' if project_map else 'bundle_or_legacy'} "
+            f"sys_prompt={'yes' if system_prompt else 'no'} "
+            f"model_params={bool(model_params)} "
+            f"attachments={len(attachments)} user={user_id} "
+            f"session={session_id[:8] if session_id else '-'}"
         )
-
         answer = code_service.generate(
             requirement=requirement, language=language, current_code=current_code,
             use_think=think, history=history,
-            project_map=project_map, task_state_text=task_state_text,
+            project_map=effective_map, task_state_text=task_state_text,
+            user_id=user_id, session_id=session_id, scope=scope, module_id=module_id,
+            system_prompt=system_prompt, model_params=model_params or {},
         )
         self._update_task_state(session_id, requirement, current_code)
         return Result(parts=[text_part(answer)])
 
     def stream(
-            self,
-            requirement: str,
-            language: str = "",
-            use_think: Optional[bool] = None,
-            history: Optional[List[dict]] = None,
-            **kwargs,
-    ) -> Iterator[str]:
+        self, requirement, language="", use_think=None, history=None,
+        system_prompt: str = "", project_map: str = "",
+        model_params: Optional[dict] = None, **kwargs,
+    ):
         if not requirement or not requirement.strip():
             yield "请描述你的代码需求。"
             return
-
         history = history or []
         session_id = kwargs.get("session_id") or ""
+        user_id = int(kwargs.get("user_id") or 0)
+        scope = kwargs.get("scope") or "all"
+        module_id = kwargs.get("module_id") or ""
         attachments = self._get_attachments(kwargs)
         current_code = self._extract_last_code(history)
         think = self._should_think(requirement, use_think)
 
-        project_map = self._load_project_map(attachments, requirement, session_id)
+        effective_map = self._resolve_effective_map(
+            attachments, requirement, session_id, project_map,
+        )
+        if effective_map is None:
+            yield self._last_notice
+            return
+
         task_state_text = self._load_task_state(session_id, requirement)
 
         logger.info(
             f"[CodeSkill.stream] requirement_len={len(requirement)} use_think={think} "
-            f"map_len={len(project_map)} attachments={len(attachments)}"
+            f"map_len={len(effective_map)} sys_prompt={'yes' if system_prompt else 'no'} "
+            f"model_params={bool(model_params)} attachments={len(attachments)}"
         )
-
         yield from code_service.generate_stream(
             requirement=requirement, language=language, current_code=current_code,
             use_think=think, history=history,
-            project_map=project_map, task_state_text=task_state_text,
+            project_map=effective_map, task_state_text=task_state_text,
+            user_id=user_id, session_id=session_id, scope=scope, module_id=module_id,
+            system_prompt=system_prompt, model_params=model_params or {},
         )
         self._update_task_state(session_id, requirement, current_code)
 
-    # ============================================================
-    # 附件获取（兼容两种键 + 两种元素类型：Attachment 对象 / dict）
-    # ============================================================
+    # ---------- 地图真源：显式入参 > code_bundle > 旧单文件兜底 ----------
+    def _resolve_effective_map(
+        self, attachments, requirement: str, session_id: str, explicit_map: str,
+    ) -> Optional[str]:
+        """返回 None 表示"代码包未就绪，应提示用户"，返回 str 表示可用地图（可能为空串）。"""
+        self._last_notice = ""
+        if explicit_map:
+            return explicit_map
+        kind, value = self._consume_code_bundle(attachments)
+        if kind == "notice":
+            self._last_notice = value
+            return None
+        if kind == "ok":
+            return value
+        return self._load_project_map(attachments, requirement, session_id)
+
+    # ---------- 附件 / 字段访问 ----------
     @staticmethod
     def _get_attachments(kwargs: dict) -> list:
-        """RouterProvider 注入的是 attachments_obj（Attachment 对象列表）；
-        其它入口可能传 attachments（dict 列表）。两者都兼容。"""
         atts = kwargs.get("attachments_obj")
         if atts is None:
             atts = kwargs.get("attachments")
@@ -168,12 +172,41 @@ class CodeSkill(BaseSkill):
             return att.get(name, default) or default
         return getattr(att, name, default) or default
 
+    def _consume_code_bundle(self, attachments) -> tuple:
+        """本轮附件里若有 code_bundle，作为地图唯一真源消费掉。
+
+        返回 (kind, value)：
+          ("ok", <地图文本>)       -> 用作 project_map
+          ("notice", <提示文案>)   -> 直接回给用户，不进模型
+          ("none", "")             -> 无 code_bundle，交给旧兜底
+
+        兼容两种状态：
+          - "ok"    ：索引就绪（assembler 注入或 fallback 召回后 code_text 非空）
+          - "ready" ：旧数据/兼容态，有 text 则消费，无 text 视为未召回到
+        只有 status 非 ok/ready（not_ready/failed/missing）才直接给提示。
+        """
+        bundles = [a for a in (attachments or [])
+                   if self._att_field(a, "type") == "code_bundle"]
+        if not bundles:
+            return ("none", "")
+        texts: List[str] = []
+        for a in bundles:
+            status = self._att_field(a, "code_status")
+            text = self._att_field(a, "code_text")
+            if status in ("ok", "ready"):
+                if text:
+                    texts.append(text)
+                continue
+            return ("notice", text or "代码索引尚未就绪，请稍后重试。")
+        if not texts:
+            return ("notice", "代码索引已就绪，但本轮未召回到相关上下文，请换个问法或补充需求。")
+        sep = "\n\n===== 下一个代码工程 =====\n\n"
+        return ("ok", sep.join(texts))
+
+    # ---------- 旧单文件兜底 ----------
     def _load_project_map(self, attachments, requirement: str, session_id: str) -> str:
-        """优先用本轮上传的代码附件生成【项目地图】并缓存；无附件则复用本会话缓存。"""
         from app.skills.code.code_memory import code_memory_service
         from app.config.loader import config
-
-        # 1) 本轮上传了代码文件：解析 → 生成地图 → 缓存
         for att in (attachments or []):
             fid = self._att_field(att, "file_id")
             if not fid:
@@ -181,11 +214,9 @@ class CodeSkill(BaseSkill):
             try:
                 from app.utils.file_registry import file_registry
                 meta = file_registry.get(fid) or {}
-                # meta 可能不含 name（dict 附件场景），用附件上的 name 兜底
                 path = meta.get("path")
                 name = meta.get("name") or self._att_field(att, "name")
                 ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-                # 附件本身 type=doc 也接受：只要扩展名像代码文本
                 if ext not in _CODE_EXTS:
                     continue
                 import os
@@ -200,15 +231,11 @@ class CodeSkill(BaseSkill):
                     project_budget_tokens=int(config.get("code.project_map_max_tokens", 12000)),
                 )
                 if m:
-                    logger.info(
-                        f"[CodeSkill] 项目地图已生成并缓存 name={name} "
-                        f"map_chars={len(m)} session={session_id[:8] if session_id else '-'}"
-                    )
+                    logger.info(f"[CodeSkill] 单文件地图已生成并缓存 name={name} chars={len(m)}")
                     code_memory_service.save_project_map(session_id, m)
                     return m
             except Exception as e:
-                logger.warning(f"[CodeSkill] 生成项目地图失败（忽略，回退缓存/历史）: {e}")
-        # 2) 没上传新代码文件：用本会话缓存的地图（跨轮复用）
+                logger.warning(f"[CodeSkill] 生成项目地图失败（忽略）: {e}")
         cached = code_memory_service.get_project_map(session_id)
         if cached:
             logger.info(f"[CodeSkill] 复用本会话缓存的项目地图 chars={len(cached)}")
@@ -238,18 +265,12 @@ class CodeSkill(BaseSkill):
             return
         try:
             from app.skills.code.code_memory import code_memory_service
-            files = re.findall(r"[\w./\-]+\.(?:py|js|ts|java|go|c|cpp|json|md|txt)",
-                               requirement or "")
+            files = re.findall(r"[\w./\-]+\.(?:py|js|ts|java|go|c|cpp|json|md|txt)", requirement or "")
             code_memory_service.update_task_state(
-                session_id, goal=requirement[:200],
-                touched_files=files[:10] or None,
-            )
+                session_id, goal=requirement[:200], touched_files=files[:10] or None)
         except Exception as e:
             logger.debug(f"[CodeSkill] 更新任务态失败（忽略）: {e}")
 
-    # ============================================================
-    # 内部：Think 模式判定（code_fast vs code_think 的唯一开关）
-    # ============================================================
     @staticmethod
     def _should_think(requirement: str, explicit: Optional[bool]) -> bool:
         if explicit is not None:
@@ -263,9 +284,6 @@ class CodeSkill(BaseSkill):
             return True
         return False
 
-    # ============================================================
-    # 内部：从 history 提取上一次的代码快照
-    # ============================================================
     @classmethod
     def _extract_last_code(cls, history: List[dict]) -> str:
         if not history:

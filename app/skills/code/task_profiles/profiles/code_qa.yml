@@ -1,0 +1,28 @@
+scene_id: code_qa
+display_name: 代码问答与解释
+description: 针对某段代码/某个函数/模块的含义、行为、调用关系提问，既非改bug也非评架构。
+recall_mode: hybrid
+recall_top_k: 8
+context_budget_chars: 9000
+prompt_template: default.txt
+output_schema: answer
+priority: 40
+skill: code_generate
+model_params:
+  temperature: 0.3
+signals:
+  keywords_any:
+    - 解释
+    - 什么意思
+    - 干什么
+    - 怎么用
+    - 调用
+    - 在哪
+    - 哪个文件
+    - 这段
+    - how
+    - what
+    - where
+  examples:
+    - 这个函数是干什么的
+    - 鉴权逻辑在哪个文件里

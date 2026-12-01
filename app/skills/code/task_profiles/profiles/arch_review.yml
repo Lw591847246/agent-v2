@@ -1,0 +1,33 @@
+scene_id: arch_review
+display_name: 架构评述与风险分析
+description: 用户要求评估整体架构合理性、指出风险与优化方向，属开放式分析，不是改单个 bug。
+recall_mode: overview
+context_budget_chars: 24000
+prompt_template: arch_review.txt
+output_schema: review
+priority: 30
+skill: code_generate
+model_params:
+  temperature: 0.3
+  top_p: 0.95
+  use_think: false
+signals:
+  keywords_any:
+    - 架构
+    - 设计
+    - 分层
+    - 耦合
+    - 扩展
+    - 风险
+    - 优化
+    - 重构
+    - 合理性
+    - 水准
+    - review
+    - architecture
+  forbid_regex:
+    - 'Traceback \(most recent call last\)'
+    - '\.(py|js|ts|java|go):\d+'
+  examples:
+    - 帮我看下我的代码架构是否合理，处于什么水准
+    - 指出架构潜在风险和优化方向

@@ -1,18 +1,7 @@
 # app/core/redis_kv.py
-# ============================================================
-# 通用工具层（Generic Utility Layer / 无状态）
-# 把 JSON 编解码、Hash / List / Set / ZSET、SCAN 删除、分布式锁、
-# 限流、发布订阅等 Redis 命令语法糖收拢成通用函数。
-#
-# 设计纪律：
-# 1. key / field 完全由调用方决定，本层不含任何业务语义（不出现 session/workspace 等词）。
-# 2. 每个函数都接受可选 client=None，默认复用全局单例；需要多实例时直接传连接。
-#    —— 这就是“其他业务无需改本文件即可复用”的关键：import 即用，传 client 即可换实例。
-# 3. 本层未覆盖的原生命令，逃生口：
-#        from app.core.redis_client import redis_client
-#        redis_client.client.xxx(...)        # 或下方 command()
-#    永远不需要回头改本文件。
-# ============================================================
+
+"""Redis KV 工具：JSON 序列化 + TTL + 前缀删除。"""
+
 from __future__ import annotations
 
 import json
