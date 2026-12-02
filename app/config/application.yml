@@ -451,5 +451,20 @@ code_context:
   max_context_tokens: 6000
   summary_trigger_tokens: 4000
 
+# ==========================================
+# 知识库召回配置
+# ==========================================
+knowledge:
+  recall:
+    top_k: 10                          # 召回 chunk 数
+    max_context_chars: 12000           # 拼给 LLM 的上下文字符预算
+    # 重排策略（可插拔，默认 none = 不重排，保持原行为）
+    #   none             — 仅按向量相似度排序（默认）
+    #   filename_boost   — query 含文件名时给对应 chunk 加分
+    #   score_threshold  — 丢弃低于 min_score_threshold 的 chunk
+    rerank_strategy: "none"
+    filename_boost_weight: 0.0         # 仅 rerank_strategy=filename_boost 时生效
+    min_score_threshold: 0.0           # 仅 rerank_strategy=score_threshold 时生效
+
 
 

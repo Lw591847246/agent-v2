@@ -47,8 +47,6 @@ class KnowledgeRecallSkill(BaseSkill):
             user_id=user_id,
             dept_id=dept_id,
             layer="knowledge",
-            top_k=10,
-            max_context_chars=12000,
         )
 
         # 2. 空结果引导
