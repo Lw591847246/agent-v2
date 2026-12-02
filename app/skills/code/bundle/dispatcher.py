@@ -28,7 +28,7 @@ class _LocalGpuExecutor(ModelExecutor):
             GPUResource.OLLAMA_CHAT, task="bundle-scan", timeout=600,
         )
         try:
-            resp = ollama_client.chat(service="chat", model_key=model_key, messages=messages)
+            resp = ollama_client.chat(service="chat", model_key=model_key, messages=messages, keep_alive="10m", )
             if isinstance(resp, dict):
                 msg = resp.get("message") or {}
                 return str(msg.get("content") or resp.get("response") or "")

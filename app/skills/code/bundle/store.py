@@ -369,10 +369,17 @@ class CodeBundleStore:
     # =====================================================================
     def recall(self, bundle_id: str, query: str,
                top_k: int = 12) -> List[Tuple[DocumentChunk, int]]:
+        """Chunk 级召回：按统一权重打分返回 top-K 切片。
+
+        权重来源：code_bundle_cfg.recall_weights（与 resolver.rank_files 共用）。
+        """
         toks = _tokenize(query)
         paths = [p.lower() for p in _PATH_IN_QUERY_RE.findall(query or "")]
         if not toks and not paths:
             return []
+
+        from app.skills.code.bundle.config import code_bundle_cfg
+        W = code_bundle_cfg.recall_weights
 
         sym_index = self.get_all_symbol_index(bundle_id)
         file_syms: Dict[str, set] = {}
@@ -395,23 +402,25 @@ class CodeBundleStore:
             cfile_l = cfile.lower()
             fsyms = file_syms.get(cfile, set())
 
+            # 路径匹配：用户显式提到文件，最强信号
             for p in paths:
                 if p and (p in cfile_l or cfile_l.endswith(p) or p.endswith(cfile_l)):
-                    score += 6
+                    score += W["path"]
                     break
 
+            # 符号匹配：命中类名/函数名，强信号；模糊匹配打半折
             for t in toks:
                 if t in fsyms:
-                    score += 20
+                    score += W["symbol"]
                 elif any((t in s or s in t) for s in fsyms):
-                    score += 8
-                if t in cfile_l:
-                    score += 3
+                    score += max(1, W["symbol"] // 2)
+
+            # 内容关键词命中：中等信号
             if toks:
                 body = c.content.lower()
                 hit = sum(1 for t in toks if t in body)
                 if hit:
-                    score += min(6, hit)
+                    score += min(hit, W["keyword"])
 
             if score > 0:
                 scored.append((c, score))

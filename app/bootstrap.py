@@ -113,6 +113,12 @@ def create_app(lifespan=None) -> FastAPI:
     skill_count = auto_discover_skills()
     logger.info(f"[Bootstrap] 共注册 {skill_count} 个 Skill")
 
+    # ⭐ 新增 1：注册知识库 Processor（必须在 auto_discover_skills 之后）
+    from app.infrastructure.memory.ingestors.registry import register_default_ingestors
+    register_default_ingestors()
+    # ⭐ 新增 2：恢复中断的入库任务（启动时 queued/processing → failed）
+    _recover_interrupted_ingest_tasks()
+
     _init_skill_task_profiles()
 
     _self_check_intents()
@@ -123,6 +129,27 @@ def create_app(lifespan=None) -> FastAPI:
 
     logger.info(f"应用启动 env={app_settings.env}")
     return app
+
+
+def _recover_interrupted_ingest_tasks() -> None:
+    """启动恢复：把上次进程遗留的 queued/processing 任务标为 failed。"""
+    try:
+        from app.infrastructure.memory.progress_store import progress_store
+        interrupted = progress_store.list_interrupted()
+        for tid in interrupted:
+            progress_store.fail(
+                tid,
+                error="服务重启中断，请重试",
+                error_code="INTERRUPTED_BY_RESTART",
+            )
+        if interrupted:
+            logger.warning(
+                f"[Bootstrap] 恢复 {len(interrupted)} 个中断的入库任务（已标记 failed）"
+            )
+        else:
+            logger.info("[Bootstrap] 无中断的入库任务")
+    except Exception as e:
+        logger.warning(f"[Bootstrap] 恢复中断任务失败（忽略）: {e}")
 
 
 def _self_check_intents() -> None:
@@ -162,6 +189,26 @@ def _self_check_security() -> None:
             "[Security] 未配置 auth.ops_token / auth.ops_allow_ips："
             f"运维端点 {auth_settings.ops_paths} 将统一返回 404（预期行为）"
         )
+
+    # ⭐ R3 新增：chat + embedding 共存显存检查
+    try:
+        from app.config.loader import config
+        from app.core.gpu_unloaders import gpu_total_mb
+        chat_m = config.get("ollama.models.chat", "")
+        emb_m = config.get("ollama.models.embedding", "")
+        total_mb = gpu_total_mb()
+        if total_mb > 0 and chat_m and emb_m:
+            # 粗略估算：7B 4bit ≈ 4700MB，8B 4bit ≈ 5000MB，bge-m3 ≈ 1200MB
+            # 这里只用"数量级判断"，具体数值由 Ollama 自己算
+            est = 4700 + 1200   # 保守估计：chat 4.7G + emb 1.2G
+            if est > total_mb * 0.9:
+                logger.warning(
+                    f"[Security] ⚠️ 显存告警：chat({chat_m}) + embedding({emb_m}) "
+                    f"预估占用 {est}MB > 90% of {total_mb}MB。"
+                    f"知识库检索与 chat 并发时可能 OOM。"
+                )
+    except Exception as e:
+        logger.debug(f"[Security] 显存检查跳过: {e}")
 
     if bad:
         for b in bad:

@@ -92,10 +92,20 @@ CONTENT_PROMPT = """你在 content 领域内判断具体意图。可选意图：
 2. 明确"生成Word/做Word/docx/导出文档/保存成文档" → word_generation
 3. 有文档附件 +【针对文档正文内容】"提问/总结/概括/提取/分析这篇文档/第三章" → document_qa
 4. 有文档附件 +【针对文档正文】"概括/提取要点/整理成报告" → document_summarize
-5. "查知识库/知识库里有什么/关于XX的资料" → knowledge_query
+5. knowledge_query（⭐ 重点看这条）
+   触发条件（任一即可）：
+   a) 明确说"知识库"："查知识库" / "知识库里有什么" / "知识库搜索"
+   b) 说"我上传的/我之前传的/我传的/上传的XX（文档/资料/文件/笔记）里有什么/讲了什么"
+      ⭐ 关键：即使【本次没有附件】，只要用户提到"我上传的/我的文档/我的资料"，
+         就是查询历史知识库，判 knowledge_query
+   c) 说"我的文档/我的资料/我的笔记/我的知识" / "关于XX的资料/内容/记录"
+   d) 问"我记得之前上传过XX" / "找一下我之前存的XX"
 6. "思维导图/脑图/知识树" → mindmap
 7. "产品原型/网页原型/HTML设计/页面设计" → prototype
-8. 以上都不匹配 → 输出 OUT_OF_DOMAIN
+8. 以上都不匹配：
+   ⭐ 如果 【本次无附件】且 用户提到"上传/存/资料/文档/文件/记录" → knowledge_query
+   ⭐ 如果 【本次有附件】→ document_qa（兜底）
+   ⭐ 否则 → 输出 OUT_OF_DOMAIN
 
 ## document_qa vs document_summarize
 - "这份文档里XX是什么/第三章讲了什么/解释XX" → document_qa
@@ -182,5 +192,6 @@ L2_PROMPTS = {
 }
 
 L2_USER_TEMPLATE = """用户输入：{text}
-是否有附件：{has_attachment}
-附件类型：{attachment_types}"""
+本次是否有附件：{has_attachment}
+本次附件类型：{attachment_types}
+用户历史是否有已入库的文档：{has_knowledge}"""

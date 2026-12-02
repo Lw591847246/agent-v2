@@ -16,7 +16,6 @@
   改为 1MB 分块累积，超过 `upload.max_size_mb` 立即 413 —— 防内存打爆；
 - 真正的类型/魔数校验在 `file_upload_service.validate_upload()`，这里只做入口闸。
 """
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 
 from app.api.deps import (
@@ -27,8 +26,10 @@ from app.application.file_upload_service import (
 )
 from app.core.logger import logger
 from app.utils.signed_url import thumb_url, verify_url
-
-
+import time
+import uuid as _uuid
+from app.infrastructure.memory.dispatcher import get_knowledge_dispatcher
+from app.infrastructure.memory.progress_store import progress_store
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 from typing import List
@@ -63,15 +64,27 @@ async def read_upload_capped(upload: UploadFile) -> bytes:
 async def upload_asset(
     file: UploadFile = File(...),
     session_id: str = Form(""),
+    client_request_id: str = Form(""),      # ⭐ 新增（请求级幂等）
     user=CurrentUser,
 ):
     user_id = uid_of(user)
+
+    # ⭐ 请求级幂等（30s）
+    if client_request_id:
+        from app.core.redis_client import redis_client
+        idem_key = f"idem:upload:{user_id}:{client_request_id}"
+        prev = redis_client.get(idem_key)
+        if prev:
+            import json
+            try:
+                return json.loads(prev if isinstance(prev, str) else prev.decode())
+            except Exception:
+                pass
 
     content = await read_upload_capped(file)
     if not content:
         raise HTTPException(status_code=400, detail="empty file")
 
-    # 会话归属：非空 session_id 必须存在且属于本人，否则拒绝
     session_id = (session_id or "").strip()
     if session_id:
         session_id = assert_session_owned(session_id, user_id)
@@ -91,14 +104,43 @@ async def upload_asset(
         logger.error(f"[Upload] save failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="upload failed")
 
-    return {
+    # ⭐ 入库钩子（只对支持的类型；代码文件跳过）
+    task_id = None
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else ""
+    if ext in {"txt", "log", "md", "markdown", "pdf", "docx"}:
+        task_id = f"ingest_{_uuid.uuid4().hex[:16]}"
+        progress_store.init(
+            task_id,
+            file_id=meta["file_id"],
+            filename=meta["name"],
+            size=int(meta.get("size") or len(content)),
+        )
+        try:
+            get_knowledge_dispatcher().submit(meta, task_id)
+        except Exception as e:
+            logger.error(f"[Upload] 入库提交失败: {e}", exc_info=True)
+            progress_store.fail(task_id, error=str(e), error_code="SUBMIT_FAILED")
+
+    resp = {
         "file_id": meta["file_id"],
         "type": meta["type"],
         "name": meta["name"],
         "size": meta["size"],
         "duration": meta.get("duration"),
         "thumb_url": thumb_url(meta["file_id"]) if meta.get("thumb_path") else None,
+        "task_id": task_id,                    # ⭐ 新增
+        "ingest_status": "queued" if task_id else None,
     }
+
+    # ⭐ 缓存请求级幂等结果（30s）
+    if client_request_id:
+        import json
+        from app.core.redis_client import redis_client
+        redis_client.setex(
+            f"idem:upload:{user_id}:{client_request_id}",
+            30, json.dumps(resp, ensure_ascii=False),
+        )
+    return resp
 
 
 def _check_thumb_owner(file_id: str, user_id: int) -> None:

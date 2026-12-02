@@ -1,8 +1,18 @@
-"""GPU 资源卸载器：每类资源一个 unloader，返回实际释放的 MB 数。"""
+"""GPU 资源卸载器：每类资源一个 unloader，返回实际释放的 MB 数。
+
+【本版修复 · unload_ollama 支持保留模型】
+- `unload_ollama(keep=None)` 新增 keep 参数：
+    keep=None  → 全卸（旧行为，向后兼容）
+    keep={...} → 保留指定模型（如 embedding），只卸其余
+- 用途：大模型互切（chat ↔ code）时，保留可共存的 embedding 小模型，
+        避免每次切换都把它误伤，用户切回知识库时又要重新加载。
+- 名字匹配做宽松处理：`bge-m3:latest` 与 `bge-m3` 视为同一模型。
+"""
 from __future__ import annotations
 
 import subprocess
 import time
+from typing import Optional, Set
 
 import requests
 
@@ -78,13 +88,36 @@ def _strip_api_path(base: str) -> str:
     return base.rstrip("/")
 
 
-def unload_ollama() -> int:
+def _name_matches(name: str, keep: Set[str]) -> bool:
+    """宽松匹配：`bge-m3:latest` 与 `bge-m3` 视为同一模型。"""
+    if not keep:
+        return False
+    if name in keep:
+        return True
+    base = name.split(":", 1)[0]
+    for k in keep:
+        if k == name:
+            return True
+        if k.split(":", 1)[0] == base:
+            return True
+    return False
+
+
+def unload_ollama(keep: Optional[Set[str]] = None) -> int:
+    """卸载 Ollama 当前加载的模型。
+
+    Parameters
+    ----------
+    keep : 要保留的模型名集合；None / 空集表示全卸（旧行为）。
+           典型用法：大模型互切时保留 {"bge-m3:latest"} 让 embedding 常驻。
+    """
     from app.config.loader import config
 
+    keep = keep or set()
     before = gpu_used_mb()
     base = _strip_api_path(config.get("ollama.base_url", "http://127.0.0.1:11434"))
 
-    # ⭐ 1. 查当前真加载的
+    # 1. 查当前真加载的
     loaded = None
     try:
         r = requests.get(f"{base}/api/ps", timeout=5)
@@ -97,7 +130,7 @@ def unload_ollama() -> int:
     except Exception as e:
         logger.debug(f"[GPU卸载] /api/ps 失败，回退全量: {e}")
 
-    # ⭐ 2. 两条兜底
+    # 2. 两条兜底
     if loaded is None:                          # 接口挂了
         models_cfg = config.get("ollama.models", {}) or {}
         loaded = {m for m in models_cfg.values() if isinstance(m, str) and m}
@@ -110,8 +143,17 @@ def unload_ollama() -> int:
         logger.info("[GPU卸载] ollama 无加载模型，跳过")
         return 0
 
-    logger.info(f"[GPU卸载] ollama 当前加载: {sorted(loaded)}")
-    for name in loaded:
+    # ⭐ 过滤出真正要卸载的
+    to_unload = {n for n in loaded if not _name_matches(n, keep)}
+    kept = loaded - to_unload
+    if kept:
+        logger.info(f"[GPU卸载] ollama 保留: {sorted(kept)}（共存策略）")
+    if not to_unload:
+        logger.info("[GPU卸载] ollama 无需卸载（全部在 keep 名单）")
+        return 0
+
+    logger.info(f"[GPU卸载] ollama 当前加载: {sorted(loaded)}，卸载: {sorted(to_unload)}")
+    for name in to_unload:
         try:
             requests.post(
                 f"{base}/api/generate",

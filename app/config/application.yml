@@ -226,9 +226,9 @@ ollama:
 #    code: "0"
     vision: "0"
     ocr: "0"
-    embedding: "0"
-    code_fast: "0"
-    code_think: "0"
+    embedding: "5m"
+    code_fast: "5m"
+    code_think: "5m"
 
   num_predict:
     intent: 512              # L1/L2 意图分类只需 JSON，512 够

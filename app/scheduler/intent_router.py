@@ -52,6 +52,7 @@ class IntentRouter:
         has_attachment: bool = False,
         attachment_types: Optional[List[str]] = None,
         recent_intents: Optional[List[str]] = None,
+        has_knowledge: bool = False,  # ⭐ 新增
     ) -> RoutingResult:
         text = (text or "").strip()
         attachment_types = attachment_types or []
@@ -93,7 +94,7 @@ class IntentRouter:
                 )
         else:
             try:
-                l1_data = self._call_l1(text, has_attachment, attachment_types, hint=l1_hint)
+                l1_data = self._call_l1(text, has_attachment, attachment_types, hint=l1_hint, has_knowledge=has_knowledge,)
             except Exception as e:
                 logger.error(f"【Router.L1】异常，降级 CHAT: {e}")
                 return RoutingResult(intent=Intent.CHAT, confidence=0.0, source="l1_error")
@@ -134,7 +135,7 @@ class IntentRouter:
         # ========== 5. L2 ==========
         try:
             l2_data = self._call_l2(
-                text, domain, has_attachment, attachment_types, model_key=MODEL_KEY_L2,
+                text, domain, has_attachment, attachment_types, model_key=MODEL_KEY_L2, has_knowledge=has_knowledge,
             )
         except Exception as e:
             logger.error(f"【Router.L2】异常，降级 CHAT: {e}")
@@ -143,11 +144,17 @@ class IntentRouter:
         # ========== 6. L2 校验 ==========
         validated = self._validate_l2(l2_data, domain)
         if validated is None:
+            raw_intent = l2_data.get("intent")
+            # ⭐ domain 智能 fallback：不直接降到 chat
+            fallback = self._domain_fallback(domain, has_attachment)
             logger.info(
-                f"【Router.L2】domain={domain} raw_intent={l2_data.get('intent')} "
-                f"OUT_OF_DOMAIN/非法 → CHAT"
+                f"【Router.L2】domain={domain} raw_intent={raw_intent} "
+                f"OUT_OF_DOMAIN/非法 → 域内兜底 {fallback.value}"
             )
-            return RoutingResult(intent=Intent.CHAT, confidence=0.0, source="l2_out_of_domain", domain=domain)
+            return RoutingResult(
+                intent=fallback, confidence=0.3,
+                source="l2_domain_fallback", domain=domain,
+            )
 
         l2_intent, l2_conf, l2_needs_agent, l2_reason, l2_params = validated
         logger.info(
@@ -165,7 +172,7 @@ class IntentRouter:
             try:
                 l2_up = self._call_l2(
                     text, domain, has_attachment, attachment_types,
-                    model_key=MODEL_KEY_L2_UPGRADE,
+                    model_key=MODEL_KEY_L2_UPGRADE, has_knowledge=has_knowledge,
                 )
                 up_val = self._validate_l2(l2_up, domain)
                 if up_val:
@@ -203,10 +210,25 @@ class IntentRouter:
             domain=domain, upgraded=upgraded,
         )
 
-    # ==================== LLM 调用 ====================
+    @staticmethod
+    def _domain_fallback(domain: str, has_attachment: bool) -> Intent:
+        """L2 判 OUT_OF_DOMAIN 时的域内兜底（不直接降到 chat）。
 
+        理由：L1 已经判了 domain（置信度通常 0.85+），说明领域是可信的；
+        L2 判 OUT_OF_DOMAIN 只是"说不出具体意图"，不代表该降级到 chat。
+        chat skill 没有领域上下文，降级过去只会瞎答，体验更差。
+        """
+        if domain == "content":
+            # content 域：无附件 → 大概率问历史知识库；有附件 → 问本次附件
+            return Intent.KNOWLEDGE_QUERY if not has_attachment else Intent.DOCUMENT_QA
+        if domain == "image":
+            return Intent.IMAGE_UNDERSTANDING if has_attachment else Intent.IMAGE_GENERATION
+        # video 域意图很细分，无明确意图时降 chat 更安全
+        return Intent.CHAT
+
+    # ==================== LLM 调用 ====================
     def _call_l1(
-        self, text, has_att, att_types, hint: Optional[str] = None,
+        self, text, has_att, att_types, hint: Optional[str] = None, has_knowledge: bool = False,   # ⭐ 新增
     ) -> dict:
         from app.infrastructure.clients.model_manager import model_manager
 
@@ -233,6 +255,7 @@ class IntentRouter:
             text=text_for_l1,
             has_attachment="是" if has_att else "否",
             attachment_types="、".join(att_types) if att_types else "无",
+            has_knowledge="是" if has_knowledge else "否",
             hint=hint_line,
         )
         raw = model_manager.chat(
@@ -245,13 +268,14 @@ class IntentRouter:
         )
         return self._parse_json(raw)
 
-    def _call_l2(self, text, domain, has_att, att_types, model_key: str = MODEL_KEY_L2) -> dict:
+    def _call_l2(self, text, domain, has_att, att_types, model_key: str = MODEL_KEY_L2, has_knowledge: bool = False) -> dict:
         from app.infrastructure.clients.model_manager import model_manager
         prompt = intent_prompts.L2_PROMPTS.get(domain, intent_prompts.L2_PROMPTS["general"])
         user_msg = intent_prompts.L2_USER_TEMPLATE.format(
             text=text,
             has_attachment="是" if has_att else "否",
             attachment_types="、".join(att_types) if att_types else "无",
+            has_knowledge="是" if has_knowledge else "否",  # ⭐ 新增
         )
         raw = model_manager.chat(
             task_type=model_key,

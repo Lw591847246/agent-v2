@@ -1,0 +1,1 @@
+# app/infrastructure/memory/ingestors/text/__init__.py

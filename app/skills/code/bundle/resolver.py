@@ -48,11 +48,9 @@ _NOT_READY_TEXT = "代码索引建立中，请稍候后重试。"
 _FAILED_TEXT = "代码索引建立失败，请重新上传代码工程。"
 _MISSING_TEXT = "代码包不存在或已失效，请重新上传。"
 
-# 召回打分权重
-_W_PATH = 10
-_W_SYMBOL = 3
-_W_KEYWORD_CAP = 6
-_W_NEIGHBOR = 2
+# 召回打分权重（从 code_bundle_cfg 读取，与 store.recall 共用同一来源）
+# 注意：值从 code_bundle_cfg 读取，因此本文件顶部不再硬编码权重；
+# 具体数值见 app/skills/code/bundle/config.py 的 recall_weights 属性。
 
 
 def _chunk_to_dict(c) -> dict:
@@ -102,17 +100,26 @@ def extract_tokens(query: str):
 
 def rank_files(query: str, symbols: List[Dict], chunks: List[Dict],
                top_k: int = 6) -> List[Dict]:
+    """File 级召回：按统一权重打分返回 top-K 文件（含符号索引）。
+
+    权重来源：code_bundle_cfg.recall_weights（与 store.recall 共用）。
+    """
+    from app.skills.code.bundle.config import code_bundle_cfg
+    W = code_bundle_cfg.recall_weights
+
     idents, q_files = extract_tokens(query)
     q_files_set = set(q_files)
     scores: Dict[str, float] = {}
     by_file = {s.get("file"): s for s in symbols if s.get("file")}
 
+    # 路径匹配
     for f in by_file:
         base = f.split("/")[-1]
         for qf in q_files_set:
             if qf == f or f.endswith(qf) or qf.endswith(base):
-                scores[f] = scores.get(f, 0) + _W_PATH
+                scores[f] = scores.get(f, 0) + W["path"]
 
+    # 符号匹配
     sym_rev: Dict[str, set] = {}
     for f, s in by_file.items():
         names = [x.get("name", "") for x in s.get("functions", [])]
@@ -124,8 +131,9 @@ def rank_files(query: str, symbols: List[Dict], chunks: List[Dict],
                 sym_rev.setdefault(n.lower(), set()).add(f)
     for tok in idents:
         for f in sym_rev.get(tok, ()):
-            scores[f] = scores.get(f, 0) + _W_SYMBOL
+            scores[f] = scores.get(f, 0) + W["symbol"]
 
+    # 内容关键词命中
     for c in chunks:
         f = c.get("file")
         if not f:
@@ -133,8 +141,9 @@ def rank_files(query: str, symbols: List[Dict], chunks: List[Dict],
         low = (c.get("content") or "").lower()
         hit = sum(low.count(tok) for tok in idents)
         if hit:
-            scores[f] = scores.get(f, 0) + min(hit, _W_KEYWORD_CAP) * 0.5
+            scores[f] = scores.get(f, 0) + min(hit, W["keyword"])
 
+    # 邻接加成
     if scores:
         top_seed = [f for f, _ in sorted(scores.items(), key=lambda kv: -kv[1])[:top_k]]
         mod2file, file2mod, importers = {}, {}, {}
@@ -149,10 +158,10 @@ def rank_files(query: str, symbols: List[Dict], chunks: List[Dict],
             for imp in by_file.get(f, {}).get("imports", []):
                 nb = mod2file.get(imp)
                 if nb and nb != f:
-                    scores[nb] = scores.get(nb, 0) + _W_NEIGHBOR
+                    scores[nb] = scores.get(nb, 0) + W["neighbor"]
             for importer in importers.get(file2mod.get(f, ""), ()):
                 if importer != f:
-                    scores[importer] = scores.get(importer, 0) + _W_NEIGHBOR
+                    scores[importer] = scores.get(importer, 0) + W["neighbor"]
 
     ranked = sorted(scores.items(), key=lambda kv: -kv[1])
     out = []

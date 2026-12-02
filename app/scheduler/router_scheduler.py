@@ -25,12 +25,27 @@ class RouterScheduler(BaseScheduler):
         self.provider = provider or router_parameter_provider
 
     def route(self, ctx: RequestContext) -> RoutingDecision:
+        # ⭐ 查用户是否有历史知识库（chroma count）
+        has_knowledge = False
+        try:
+            from app.infrastructure.memory.vector_store.chroma_adapter import get_chroma_adapter
+            # ⭐ 查用户是否有历史知识库
+            has_knowledge = False
+            try:
+                from app.infrastructure.memory.vector_store.chroma_adapter import get_chroma_adapter
+                has_knowledge = get_chroma_adapter().exists_any(ctx.user_id)
+            except Exception as e:
+                logger.debug(f"[Router] has_knowledge 查询失败: {e}")
+        except Exception:
+            pass
+
         # 1. L0/L1/L2
         routing = self.router.route(
             text=ctx.text,
             has_attachment=bool(ctx.attachments),
             attachment_types=[a.type for a in ctx.attachments],
             recent_intents=ctx.recent_intents,
+            has_knowledge=has_knowledge,  # ⭐ 传下去
         )
 
         # 2. intent → skill

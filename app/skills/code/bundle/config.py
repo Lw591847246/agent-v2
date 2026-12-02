@@ -79,7 +79,7 @@ class CodeBundleConfig:
     def slices_max_tokens(self) -> int:
         return int(_get("code.code_slices_max_tokens", 6000))
 
-    # ---------- 静态索引起步方案（新增） ----------
+    # ---------- 静态索引起步方案 ----------
     @property
     def use_static_index(self) -> bool:
         """True=上传秒级建静态索引、修 bug 走召回（默认）；False=退回 LLM MapReduce。"""
@@ -95,6 +95,26 @@ class CodeBundleConfig:
     @property
     def recall_max_tokens(self) -> int:
         return int(_get("code.recall_max_tokens", 6000))
+
+    # ---------- ⭐ 召回权重（统一） ----------
+    @property
+    def recall_weights(self) -> dict:
+        """召回打分权重，store.recall 与 resolver.rank_files 共用。
+
+        语义：
+          path     —— 用户显式提到了文件路径（强意图，权重最高）
+          symbol   —— 用户提到了类名 / 函数名（强意图，次高）
+          keyword  —— 内容关键词命中（中等）
+          neighbor —— import 邻接（弱相关，加成）
+
+        可覆盖：在 application.yml 里配 code.recall_weights.{key}。
+        """
+        return {
+            "path": int(_get("code.recall_weights.path", 10)),
+            "symbol": int(_get("code.recall_weights.symbol", 8)),
+            "keyword": int(_get("code.recall_weights.keyword", 4)),
+            "neighbor": int(_get("code.recall_weights.neighbor", 2)),
+        }
 
 
 code_bundle_cfg = CodeBundleConfig()
