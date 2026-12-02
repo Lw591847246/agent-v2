@@ -181,7 +181,10 @@ def process_file_with_prompt(
             yield sse({"type": "done", "message_id": msg_id, "duration_ms": duration_ms})
             yield sse_done()
         finally:
-            detach_context(otel_token)
+            try:
+                detach_context(otel_token)
+            except Exception as e:
+                logger.debug(f"[ProcessFile] detach context 失败（忽略）: {e}")
 
     return StreamingResponse(gen_final(), media_type="text/event-stream",
                              headers=SSE_HEADERS)

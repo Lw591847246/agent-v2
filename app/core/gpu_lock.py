@@ -358,9 +358,11 @@ class GlobalGPULock:
         parent = _root_ticket.get()
         if parent is not None and not parent.released:
             if parent.resource != resource:
-                logger.warning(
-                    f"【GPU调度】嵌套租约资源不一致 外层={parent.resource.value} "
-                    f"内层={resource.value} task={task}，沿用外层"
+                # ⭐ chat → embedding 是正常预期嵌套（chat 里调知识库检索），
+                #    不是异常；降级为 debug 避免刷 warning
+                logger.debug(
+                    f"【GPU调度】嵌套租约 {parent.resource.value} → {resource.value} "
+                    f"task={task}（沿用外层，非异常）"
                 )
             return LeaseTicket(self, resource, task, is_root=False)
 
@@ -579,9 +581,9 @@ class GlobalGPULock:
             parent = _root_ticket.get()
             if parent is not None and not parent.released:
                 if parent.resource != resource:
-                    logger.warning(
-                        f"【GPU调度】嵌套租约资源不一致 外层={parent.resource.value} "
-                        f"内层={resource.value} task={task}，沿用外层"
+                    logger.debug(
+                        f"【GPU调度】嵌套租约 {parent.resource.value} → {resource.value} "
+                        f"task={task}（沿用外层，非异常）"
                     )
                 yield LeaseTicket(self, resource, task, is_root=False)
                 return

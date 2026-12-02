@@ -33,6 +33,9 @@ async def lifespan(app):
     except Exception as e:
         logger.warning(f"[Startup] tracing 初始化失败（已忽略，不影响主流程）: {e}")
 
+    import logging as _logging
+    _logging.getLogger("opentelemetry.context").setLevel(_logging.CRITICAL)
+
     workers = int(os.getenv("WEB_CONCURRENCY", server_settings.workers or 1))
     if workers > 1:
         logger.warning(

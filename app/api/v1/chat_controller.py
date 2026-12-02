@@ -15,6 +15,7 @@ from app.core.trace_context import set_trace_context, get_trace_id
 from app.core.tracing import capture_context, attach_context, detach_context
 from app.models.schemas import ChatRequest
 from app.utils.url_signer import sign_deep
+from app.core.logger import logger
 
 router = APIRouter(tags=["聊天"])
 
@@ -110,7 +111,13 @@ def chat(payload: ChatRequest, user=CurrentUser):
             yield sse({"type": "done", "message_id": msg_id, "duration_ms": duration_ms})
             yield sse_done()
         finally:
-            detach_context(otel_token)
+            try:
+                detach_context(otel_token)
+            except Exception as e:
+                # ⭐ Starlette 对同步 generator 用线程池，多次 next() 可能在
+                #    不同线程里执行，导致 attach/detach 跨 Context → ValueError。
+                #    吞掉即可，不影响业务功能。
+                logger.debug(f"[ChatController] detach context 失败（忽略）: {e}")
 
     return StreamingResponse(gen_final(), media_type="text/event-stream",
                              headers=SSE_HEADERS)
