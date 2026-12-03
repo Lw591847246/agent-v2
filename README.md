@@ -267,6 +267,6 @@ app/
 
 **如果这个项目对你有启发，欢迎点一个 ⭐ Star**
 
-[![Star History Chart](https://api.star-history.com/svg?repos=<your-name>/agent-v2&type=Date)](https://star-history.com/#<your-name>/agent-v2&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=Lw591847246/agent-v2&type=Date)](https://star-history.com/#<your-name>/agent-v2&Date)
 
 </div>
