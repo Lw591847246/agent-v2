@@ -95,7 +95,7 @@ cp app/config/application.yml.example app/config/application.yml
 python -m app.main
 ```
 
-启动后浏览器打开 `http://127.0.0.1:8000/docs`（或你配置的前端地址）即可开聊。
+启动后浏览器打开 `http://127.0.0.1:9000/docs`（或你配置的前端地址）即可开聊。
 
 > **PowerShell 用户**：把上面的 `cd agent-v2` 后照常执行即可，示例：
 > ```powershell

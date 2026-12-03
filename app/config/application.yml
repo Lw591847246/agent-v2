@@ -309,7 +309,7 @@ auth:
   ops_trust_forwarded_for: false
 rate_limit:
   enabled: true
-  default_qps: 10
+  default_qps: 1000
   chat_qps: 5
   upload_qps: 2
   retention_seconds: 300
