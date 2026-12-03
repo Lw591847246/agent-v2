@@ -236,6 +236,6 @@ Licensed under the [Apache-2.0](./LICENSE) .
 
 **If this project inspired you, please consider giving it a ⭐ Star**
 
-[![Star History Chart](https://api.star-history.com/svg?repos=Lw591847246/agent-v2&type=Date)](https://star-history.com/#<your-name>/agent-v2&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=Lw591847246/agent-v2&type=Date)](https://star-history.com/#Lw591847246/agent-v2&Date)
 
 </div>
