@@ -139,6 +139,7 @@ Skill layer (24 capabilities; the only place business logic lives)
    ↓
 Infrastructure layer (Ollama / ComfyUI / MySQL / Redis / local FS)
 
+```mermaid
 flowchart TD
     A[Protocol<br/>FastAPI + SSE] --> B[Orchestration<br/>ConversationOrchestrator]
     B --> C{Scheduler}
@@ -157,7 +158,7 @@ flowchart TD
     G --> G2[ComfyUI / TTS / LivePortrait]
     G --> G3[MySQL / Redis / local storage]
     C1 --> H[Serial GPU lock<br/>Semaphore + tiered keep_alive]
-
+```
 Notable engineering decisions
 Router-first, FC/Planner reserved: today requests are routed through a two-level intent router. FCScheduler / PlannerScheduler are explicit extension slots — we don't force Function-Calling onto a single-GPU setup.
 
