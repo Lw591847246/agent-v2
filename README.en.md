@@ -96,11 +96,13 @@ cp app/config/application.yml.example app/config/application.yml
 
 # 5. Start
 python -m app.main
-
-
-Registered Capabilities
-<details> <summary><b>📋 Expand / collapse the 24-Skill list</b></summary>
-Domain	Skill	Intent	Mode
+```
+---
+## 🧩 Registered Capabilities
+> 23 Skills in total, grouped by domain. Click to expand the full list 👇
+<details> 
+<summary><b>📋 Expand / collapse the 23-Skill list</b></summary>
+Domain  Skill  Intent  Mode
 general	chat	chat	sync streaming
 general	english_chat	english_chat	sync streaming
 general	code_generate	code_generation	sync streaming
@@ -125,10 +127,11 @@ video	generate_standard_anchor	portrait_animation	async
 video	generate_custom_avatar	custom_avatar	async
 video	face_swap	face_swap	sync + multi-turn Flow
 </details>
+---
 
-🏗️ Architecture Overview
+## 🏗️ Architecture Overview
 A clean top-down layering — each layer does exactly one thing:
-
+```
 Protocol layer (FastAPI / SSE)
    ↓
 Application orchestration (ConversationOrchestrator)
@@ -138,6 +141,7 @@ Cross-cutting abilities · Scheduler · Executor
 Skill layer (24 capabilities; the only place business logic lives)
    ↓
 Infrastructure layer (Ollama / ComfyUI / MySQL / Redis / local FS)
+```
 
 ```mermaid
 flowchart TD
@@ -159,37 +163,42 @@ flowchart TD
     G --> G3[MySQL / Redis / local storage]
     C1 --> H[Serial GPU lock<br/>Semaphore + tiered keep_alive]
 ```
-Notable engineering decisions
-Router-first, FC/Planner reserved: today requests are routed through a two-level intent router. FCScheduler / PlannerScheduler are explicit extension slots — we don't force Function-Calling onto a single-GPU setup.
+### Notable engineering decisions
+- **Router-first, FC/Planner reserved**: today requests are routed through a two-level intent router. FCScheduler / PlannerScheduler are explicit extension slots — we don't force Function-Calling onto a single-GPU setup.
 
-Skills as plugins, auto-discovered: one capability = one directory. Business logic lives inside the Skill (execute required; stream / on_action optional). The framework never changes when a new skill is added.
+- **Skills as plugins, auto-discovered**: one capability = one directory. Business logic lives inside the Skill (execute required; stream / on_action optional). The framework never changes when a new skill is added.
 
-GPU is the scarce global resource → serial lock: on 8GB single-card deployments, a Semaphore(1) serializes GPU access, paired with tiered keep_alive so multiple models don't blow up VRAM. Heavy workloads (ComfyUI) and lightweight chat hand off via leases.
+- **GPU is the scarce global resource → serial lock**: on 8GB single-card deployments, a Semaphore(1) serializes GPU access, paired with tiered keep_alive so multiple models don't blow up VRAM. Heavy workloads (ComfyUI) and lightweight chat hand off via leases.
 
-Three-tier context memory: rolling summary + recent-window raw text + task state — supporting long conversations without touching core architecture.
+- **Three-tier context memory**: rolling summary + recent-window raw text + task state — supporting long conversations without touching core architecture.
 
-Zero-LLM code index: after upload, an AST + regex symbol index is built in seconds with zero GPU. LLM is only invoked on demand through Map-Reduce, keeping precious VRAM for the reasoning stages that actually need it.
+- **Zero-LLM code index**: after upload, an AST + regex symbol index is built in seconds with zero GPU. LLM is only invoked on demand through Map-Reduce, keeping precious VRAM for the reasoning stages that actually need it.
 
-Unified task governance: background jobs are funneled through TaskRunner — global concurrency gate, per-user quota, and trace propagation into worker threads, so long jobs never starve interactive chat and no single user can flood resources.
+- **Unified task governance**: background jobs are funneled through `TaskRunner` — global concurrency gate, per-user quota, and trace propagation into worker threads, so long jobs never starve interactive chat and no single user can flood resources.
+---
 
-💻 Hardware & VRAM
+## 💻 Hardware & VRAM
 Scenario	Minimum	Recommended
 Chat + code analysis only	8GB VRAM + 16GB RAM	12GB VRAM
 Image / video (ComfyUI)	12GB VRAM	16GB+ VRAM
 Digital human / face swap	12GB VRAM	24GB VRAM
-Why 8GB? It's the core constraint and value proposition of this project: on a single consumer 8GB card, serial locks + tiered keep_alive + static indexing let 24 capabilities "queue without fighting". See the 8GB tuning guide.
+> **Why 8GB?** It's the core constraint and value proposition of this project: on a single consumer 8GB card, serial locks + tiered keep_alive + static indexing let 24 capabilities "queue without fighting". See the 8GB tuning guide.
 
-🗺️ Roadmap
-□ KVStore / Retriever abstraction convergence: unify storage and retrieval behind interfaces, preparing for pluggable vector stores and hybrid search.
-□ EventBus: funnel progress and events through a single channel, replacing the current DB / Redis / push split.
-□ Error contract closure: global exception dispatch + typed error responses (frontend can branch on body.code).
-□ PlannerScheduler multi-step planning: fill in the reserved slot with a usable multi-step planner.
-□ FCScheduler (Function-Calling): enable native tool calling once the underlying models mature.
-□ Testing baseline: unit + integration coverage for core paths.
-If there's a direction you'd like to see prioritized, open an Issue.
+---
 
-📁 Project Structure
-text
+## 🗺️ Roadmap
+- [ ] **KVStore / Retriever abstraction convergence**: unify storage and retrieval behind interfaces, preparing for pluggable vector stores and hybrid search.
+- [ ] **EventBus**: funnel progress and events through a single channel, replacing the current DB / Redis / push split.
+- [ ] **Error contract closure**: global exception dispatch + typed error responses (frontend can branch on body.code).
+- [ ] **PlannerScheduler multi-step planning**: fill in the reserved slot with a usable multi-step planner.
+- [ ] **FCScheduler (Function-Calling)**: enable native tool calling once the underlying models mature.
+- [ ] **Testing baseline**: unit + integration coverage for core paths.
+
+> If there's a direction you'd like to see prioritized, open an [Issue](https://github.com/Lw591847246/agent-v2/issues).
+---
+
+## 📁 Project Structure
+```
 app/
 ├── main.py                 # Entry point
 ├── config/                 # Typed configuration (dataclass + yml + dotenv)
@@ -203,23 +212,29 @@ app/
 │   ├── content/            #   PPT / Word / mind map / document Q&A
 │   ├── image/ video/ ...   #   Image / video domains
 └── utils/                  # Pure helpers (no business dependencies)
+```
 
-🤝 Contributing
+---
+
+## 🤝 Contributing
 Issues and PRs welcome! A few guidelines:
 
-New capabilities should be added as a Skill directory, without touching the framework layer.
+1. New capabilities should be added as a **Skill directory**, without touching the framework layer.
 
-Before submitting, make sure python -m app.main starts and the minimal chat path works.
+2. Before submitting, make sure `python -m app.main` starts and the minimal chat path works.
 
-Commit messages use the feat: / fix: / refactor: / docs: prefix.
+3. Commit messages use the `feat: / fix: / refactor: / docs:` prefix.
 
-📄 License
-Licensed under the Apache-2.0 license.
+---
 
-Disclaimer: Agent V2 is a personal learning and research project. Use image / video / face-swap capabilities in a lawful and compliant way, on your local machine only. Do not use it to infringe on anyone's likeness, privacy, or to violate any law. You are solely responsible for your usage.
+## 📄 License
+Licensed under the [Apache-2.0](./LICENSE) .
 
+> **Disclaimer**: Agent V2 is a personal learning and research project. Use image / video / face-swap capabilities in a lawful and compliant way, on your local machine only. Do not use it to infringe on anyone's likeness, privacy, or to violate any law. You are solely responsible for your usage.
+---
 <div align="center">
-If this project inspired you, please consider giving it a ⭐ Star
+
+**If this project inspired you, please consider giving it a ⭐ Star**
 
 https://api.star-history.com/svg?repos=<your-name>/agent-v2&type=Date
 

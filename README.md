@@ -221,7 +221,7 @@ flowchart TD
 - [ ] **FCScheduler（Function-Calling）**：在需要时启用原生工具调用
 - [ ] **测试体系**：核心链路的单测与集成测试补全
 
-> 有想优先看到的方向，欢迎开 [Issue](https://github.com/<your-name>/agent-v2/issues) 讨论。
+> 有想优先看到的方向，欢迎开 [Issue](https://github.com/Lw591847246/agent-v2/issues) 讨论。
 
 ---
 
